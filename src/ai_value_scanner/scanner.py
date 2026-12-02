@@ -1258,6 +1258,18 @@ class AlpacaClient:
         return bars_by_symbol
 
 
+class SecCacheWriteError(OSError):
+    """A SEC cache file could not be persisted."""
+
+
+class SecFilingFallbackError(RuntimeError):
+    """The optional exact-filing retrieval failed during a prewarm."""
+
+    def __init__(self, status: str) -> None:
+        super().__init__(f"SEC exact-filing retrieval: {status}")
+        self.status = status
+
+
 class SecClient:
     def __init__(
         self,
@@ -1268,6 +1280,8 @@ class SecClient:
         request_limiter: RequestRateLimiter,
         submissions_ttl_sec: int = 0,
         monitor: NetworkMonitor | None = None,
+        *,
+        strict_cache_writes: bool = False,
     ) -> None:
         self.session = session
         self.headers = {"User-Agent": user_agent}
@@ -1276,6 +1290,7 @@ class SecClient:
         self.request_limiter = request_limiter
         self.submissions_ttl_sec = max(0, int(submissions_ttl_sec))
         self.monitor = monitor
+        self.strict_cache_writes = strict_cache_writes
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         # Run-scoped ticker->CIK snapshot (memoized per client instance so one
         # scan can never mix two different mappings; see ticker_map_snapshot).
@@ -1511,6 +1526,9 @@ class SecClient:
                             latest_filing = pd.Timestamp(filing_dates[0]).timestamp()
                             if latest_filing > cache_path.stat().st_mtime:
                                 need_fetch = True
+                except SecCacheWriteError:
+                    if self.strict_cache_writes:
+                        raise
                 except Exception:
                     pass
         if not need_fetch:
@@ -1540,7 +1558,8 @@ class SecClient:
             try:
                 _atomic_write_json(meta_path, new_meta)
             except Exception:
-                pass  # metadata failure must not break the fetch
+                if self.strict_cache_writes:
+                    raise
         return payload
 
 
@@ -3305,8 +3324,16 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp = path.with_name(
         f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     with _PARSED_CACHE_WRITE_LOCK:
-        tmp.write_text(json.dumps(payload, default=str))
-        os.replace(tmp, path)
+        try:
+            tmp.write_text(json.dumps(payload, default=str))
+            os.replace(tmp, path)
+        except OSError as exc:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            message = exc.strerror or type(exc).__name__
+            raise SecCacheWriteError(f"cannot write {path.name}: {message}") from exc
 
 
 def _file_sha256(path: Path) -> str | None:
@@ -3598,6 +3625,12 @@ def load_one_fundamental(
             core_tag_groups=EDGARTOOLS_FALLBACK_CORE_TAG_GROUPS,
         )
         fallback_status = fallback.status
+        if force_refresh_parsed and (
+            fallback_status == "identity_missing"
+            or (fallback_status == "fetch_failed" and fallback.error != "filing_not_found")
+            or (fallback_status == "xbrl_unavailable" and fallback.error)
+        ):
+            raise SecFilingFallbackError(fallback_status)
         if fallback.used:
             # Preserve the exact original in-memory facts on failed validation.
             # Deleting by content can also delete pre-existing identical SEC rows.
@@ -4148,7 +4181,8 @@ def load_one_fundamental(
             # 3) EdgarTools confirmed a deterministic non-transient unpatchable
             #    status (pending_terminal_checked, e.g. 20-F foreign issuer or
             #    incomplete XBRL tags), allowing same-day scans to reuse the
-            #    fail-closed result for 12h while daily cron still re-checks SEC.
+            #    fail-closed result during the scan cooldown while daily cron
+            #    still re-checks SEC.
             if facts_ready or fallback_covered or pending_terminal_checked:
                 cache_payload = dict(result)
                 try:
@@ -4174,7 +4208,8 @@ def load_one_fundamental(
                 )
                 _atomic_write_json(parsed_path, cache_payload)
         except Exception:
-            pass  # cache write failure must not break the scan
+            if force_refresh_parsed:
+                raise
     return result
 
 

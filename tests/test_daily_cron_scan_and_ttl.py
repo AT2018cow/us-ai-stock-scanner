@@ -346,6 +346,7 @@ class RefreshPurityTests(unittest.TestCase):
         self.assertEqual(captured.get("max_age_sec"), 4.0 * 3600)
         _, sec_kwargs = sec_cls_mock.call_args
         self.assertEqual(sec_kwargs.get("submissions_ttl_sec"), int(4.0 * 3600))
+        self.assertTrue(sec_kwargs.get("strict_cache_writes"))
 
     def test_main_never_scans_even_with_credentials(self) -> None:
         # No scan entry point exists in this module: a full prewarm with
@@ -376,6 +377,11 @@ class RefreshPurityTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as ctx:
                 self._run_main(["--limit", "1"], {})
         self.assertEqual(ctx.exception.code, 1)
+
+    def test_main_completes_with_incomplete_evidence_only(self) -> None:
+        stack, _, _ = self._patch_prewarm_stack(_clean_summary(refreshed=0, incomplete=1))
+        with stack:
+            self._run_main(["--limit", "1"], {})
 
     def test_run_sec_prewarm_defaults_and_limit(self) -> None:
         from ai_value_scanner.scanner import ScanConfig
@@ -609,6 +615,45 @@ class DailyCronMainTests(unittest.TestCase):
                     with self.assertRaises(SystemExit) as ctx:
                         rdc.main()
         self.assertEqual(ctx.exception.code, 1)
+
+    def test_formal_report_with_incomplete_financial_evidence_exits_zero(self) -> None:
+        issue = {"symbol": "AAA", "cik": "1", "status": "incomplete",
+                 "reason_code": "latest_periodic_filing_not_covered", "fallback_status": "ttm_not_fresh"}
+        _, scan = self._run_main(
+            [], {"ALPACA_API_KEY": "test-key"},
+            _clean_summary(refreshed=0, incomplete=1, issues=[issue]), self._successful_scan(),
+        )
+        scan.assert_called_once()
+        receipt = self._receipt()
+        self.assertEqual(receipt["status"], "published")
+        self.assertEqual(receipt["prewarm_status"], "incomplete")
+        self.assertEqual(receipt["reason_code"], "sec_prewarm_incomplete")
+        self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual(receipt["prewarm_counts"]["failed"], 0)
+        self.assertEqual(receipt["prewarm_issues"], [issue])
+
+    def test_partial_execution_failure_preserves_published_report_with_nonzero_exit(self) -> None:
+        with self.assertRaises(SystemExit) as result:
+            self._run_main(
+                [], {"ALPACA_API_KEY": "test-key"},
+                _clean_summary(total=2, refreshed=0, incomplete=1, failed=1), self._successful_scan(),
+            )
+        self.assertEqual(result.exception.code, 1)
+        receipt = self._receipt()
+        self.assertEqual(receipt["status"], "published")
+        self.assertEqual(receipt["prewarm_status"], "failed")
+        self.assertEqual(receipt["reason_code"], "sec_prewarm_failed")
+        self.assertEqual(receipt["exit_code"], 1)
+
+    def test_prewarm_only_with_incomplete_evidence_exits_zero(self) -> None:
+        _, scan = self._run_main(
+            ["--skip-scan"], {}, _clean_summary(refreshed=0, incomplete=1), self._successful_scan(),
+        )
+        scan.assert_not_called()
+        receipt = self._receipt("prewarm_only")
+        self.assertEqual(receipt["status"], "prewarm_only")
+        self.assertEqual(receipt["prewarm_status"], "incomplete")
+        self.assertEqual(receipt["exit_code"], 0)
 
 
 class SnapshotPreservationTests(unittest.TestCase):

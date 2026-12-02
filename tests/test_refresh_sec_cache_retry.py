@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import requests
+from ai_value_scanner.scanner import SecCacheWriteError, SecFilingFallbackError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
@@ -51,12 +52,13 @@ class RetryPolicyTests(unittest.TestCase):
             attempts.append(cik)
             if len(attempts) < 3:
                 raise requests.ConnectionError("broken socket")
+            return {"symbol": symbol}
 
-        ok, n = _load_with_retry(
+        value, n = _load_with_retry(
             flaky, "AAA", "1", None,
             sleep=sleeps.append, on_retry=lambda exc: rotations.append(exc),
         )
-        self.assertTrue(ok)
+        self.assertEqual(value, {"symbol": "AAA"})
         self.assertEqual(n, 3)
         self.assertEqual(len(rotations), 2)
         self.assertEqual(len(sleeps), 2)
@@ -81,13 +83,14 @@ class RetryPolicyTests(unittest.TestCase):
             calls.append(cik)
             if len(calls) == 1:
                 raise http_error(503)
+            return {"symbol": symbol}
 
         self.assertEqual(
             _load_with_retry(
                 intermittent, "AAA", "1", None, sleep=lambda _: None,
                 on_retry=lambda exc: rotations.append(exc),
             ),
-            (True, 2),
+            ({"symbol": "AAA"}, 2),
         )
         self.assertFalse(rotations)
 
@@ -114,11 +117,12 @@ class RetryPolicyTests(unittest.TestCase):
             calls.append(cik)
             if len(calls) == 1:
                 raise http_error(429, "275")
+            return {"symbol": symbol}
 
-        ok, n = _load_with_retry(
+        value, n = _load_with_retry(
             throttled_once, "AAA", "1", None, sleep=sleeps.append,
         )
-        self.assertTrue(ok)
+        self.assertEqual(value, {"symbol": "AAA"})
         self.assertEqual(n, 2)
         self.assertEqual(sleeps, [275.0])
 
@@ -184,17 +188,58 @@ class RefreshHandoffTests(unittest.TestCase):
         self.assertEqual(result["refreshed"], 0)
         self.assertEqual(parsed.read_bytes(), original)
 
-    def test_loader_return_without_eligible_cache_is_incomplete(self) -> None:
+    def test_filing_gap_is_incomplete_without_exporting_good_cache_data(self) -> None:
+        fundamental = {
+            "fundamental_facts_cover_latest_periodic": False,
+            "fundamental_latest_periodic_accession": "recent",
+            "fundamental_edgartools_fallback_status": "ttm_not_fresh",
+        }
         with patch("refresh_sec_cache.load_valid_parsed_fundamental_cache", return_value=None), \
-             patch("refresh_sec_cache.load_one_fundamental", return_value={"symbol": "AAA"}) as loader:
+             patch("refresh_sec_cache.load_one_fundamental", return_value=fundamental) as loader:
             result = refresh_symbols(
                 ["AAA"], {"AAA": "0001"}, self.sec, self.cfg,
                 max_age_sec=72000, sleep=lambda _: None,
             )
         self.assertEqual(result["incomplete"], 1)
-        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["failed"], 0)
         self.assertEqual(result["refreshed"], 0)
         self.assertTrue(loader.call_args.kwargs["force_refresh_parsed"])
+        self.assertEqual(result["issues"], [{
+            "symbol": "AAA", "cik": "0001", "status": "incomplete",
+            "reason_code": "latest_periodic_filing_not_covered",
+            "accession": "recent", "fallback_status": "ttm_not_fresh",
+        }])
+
+    def test_validation_write_and_retrieval_errors_stay_failed(self) -> None:
+        outcomes = [
+            {"fundamental_facts_cover_latest_periodic": True},
+            SecCacheWriteError("simulated local write failure"),
+            requests.exceptions.HTTPError("simulated provider failure"),
+            SecFilingFallbackError("xbrl_unavailable"),
+        ]
+        with patch("refresh_sec_cache.load_valid_parsed_fundamental_cache", return_value=None), \
+             patch("refresh_sec_cache.load_one_fundamental", side_effect=outcomes):
+            result = refresh_symbols(
+                ["AAA", "BBB", "CCC", "DDD"], {"AAA": "1", "BBB": "2", "CCC": "3", "DDD": "4"},
+                self.sec, self.cfg, max_age_sec=14400,
+            )
+        self.assertEqual(result["failed"], 4)
+        self.assertEqual(result["incomplete"], 0)
+        self.assertEqual(
+            [item["reason_code"] for item in result["issues"]],
+            ["parsed_cache_validation_failed", "sec_cache_write_failed", "sec_request_failed", "sec_filing_fallback_failed"],
+        )
+        self.assertEqual(result["issues"][-1]["fallback_status"], "xbrl_unavailable")
+        self.assertNotIn("simulated", repr(result["issues"]))
+
+    def test_unverified_periodic_filing_records_pending_accession(self) -> None:
+        with patch("refresh_sec_cache.load_valid_parsed_fundamental_cache", return_value=None), \
+             patch("refresh_sec_cache._pending_accession", return_value="pending"), \
+             patch("refresh_sec_cache.load_one_fundamental", return_value={"fundamental_facts_cover_latest_periodic": None}):
+            result = refresh_symbols(["AAA"], {"AAA": "1"}, self.sec, self.cfg, max_age_sec=14400)
+        self.assertEqual((result["incomplete"], result["failed"]), (1, 0))
+        self.assertEqual(result["issues"][0]["reason_code"], "latest_periodic_filing_unverified")
+        self.assertEqual(result["pending_ciks"]["1"]["accession"], "pending")
 
     def test_only_valid_versioned_cache_skips_work(self) -> None:
         with patch("refresh_sec_cache.load_valid_parsed_fundamental_cache", return_value={"symbol": "AAA"}) as valid, \

@@ -36,7 +36,9 @@ from ai_value_scanner.scanner import (  # noqa: E402
     NetworkMonitor,
     RequestRateLimiter,
     ScanConfig,
+    SecCacheWriteError,
     SecClient,
+    SecFilingFallbackError,
     load_config,
     load_one_fundamental,
     load_valid_parsed_fundamental_cache,
@@ -97,7 +99,7 @@ def _load_with_retry(
     *,
     sleep: Callable[[float], Any] = time.sleep,
     on_retry: Callable[[BaseException], None] | None = None,
-) -> tuple[bool, int]:
+) -> tuple[Any, int]:
     """Retry transport/5xx modestly; one global-cooldown retry for 403/429.
 
     A repeated 403/429 opens the circuit. Never rotate sessions on an HTTP
@@ -107,8 +109,7 @@ def _load_with_retry(
     while True:
         attempts += 1
         try:
-            load_fn(symbol, cik, cfg)
-            return True, attempts
+            return load_fn(symbol, cik, cfg), attempts
         except Exception as exc:  # noqa: BLE001 - explicit classification
             if not _is_retryable(exc):
                 raise
@@ -201,6 +202,38 @@ def _pending_accession(cache_dir: str | Path, cik: str) -> str | None:
         return pending if pending == expected else None
     except (OSError, ValueError, TypeError):
         return None
+
+
+def _incomplete_reason(fundamental: dict[str, Any], pending: str | None) -> str | None:
+    coverage = fundamental.get("fundamental_facts_cover_latest_periodic")
+    if coverage is False:
+        return "latest_periodic_filing_not_covered"
+    if coverage is True:
+        return None
+    if pending:
+        return "latest_periodic_filing_unverified"
+    if "fundamental_data_asof" in fundamental and fundamental["fundamental_data_asof"] is None:
+        return "dated_fundamental_facts_unavailable"
+    return None
+
+
+def _failure_details(exc: Exception) -> dict[str, Any]:
+    info: dict[str, Any] = {"error_type": type(exc).__name__}
+    if isinstance(exc, SecThrottleCircuitOpen):
+        reason = "sec_throttle_circuit_open"
+    elif isinstance(exc, SecCacheWriteError):
+        reason = "sec_cache_write_failed"
+    elif isinstance(exc, SecFilingFallbackError):
+        reason = "sec_filing_fallback_failed"
+        info["fallback_status"] = exc.status
+    elif isinstance(exc, requests.exceptions.RequestException):
+        reason = "sec_request_failed"
+    else:
+        reason = "sec_refresh_failed"
+    status = _http_status(exc)
+    if status is not None:
+        info["http_status"] = status
+    return {"reason_code": reason, **info}
 
 
 def record_pending_streaks(
@@ -301,7 +334,7 @@ def refresh_symbols(
         "total": len(symbols), "refreshed": 0, "skipped_valid": 0,
         "no_cik": [], "conflicted": [], "failed": 0, "incomplete": 0,
         "retried_ok": 0, "aborted": False,
-        "processed_ciks": [], "pending_ciks": {},
+        "processed_ciks": [], "pending_ciks": {}, "issues": [],
     }
     conflicts = conflicting or set()
     consecutive_failures = 0
@@ -316,61 +349,75 @@ def refresh_symbols(
         old_session.close()
         log(f"transport session renewed after {type(exc).__name__}")
 
+    def record_issue(symbol: str, cik: str | None, status: str, reason_code: str, **details: Any) -> None:
+        issue = {"symbol": symbol, "cik": cik, "status": status, "reason_code": reason_code, **details}
+        summary["issues"].append(issue)
+        if status != "unmapped":
+            log(f"WARNING: {symbol} CIK {cik or 'unknown'}: {status} {reason_code}"
+                + (f" ({details['fallback_status']})" if details.get("fallback_status") else ""))
+
     for index, symbol in enumerate(symbols, 1):
         cik = mapped.get(symbol)
         if symbol in conflicts:
             summary["conflicted"].append(symbol)
+            record_issue(symbol, cik, "failed", "ticker_cik_conflict")
             continue
         if not cik:
             summary["no_cik"].append(symbol)
-            continue
-        summary["processed_ciks"].append(str(cik))
-        valid = load_valid_parsed_fundamental_cache(
-            sec, symbol, cik, cfg, max_age_sec=max_age_sec
-        )
-        if valid is not None:
-            summary["skipped_valid"] += 1
+            record_issue(symbol, None, "unmapped", "ticker_cik_missing")
             continue
         try:
-            _, attempts = _load_with_retry(
+            valid = load_valid_parsed_fundamental_cache(
+                sec, symbol, cik, cfg, max_age_sec=max_age_sec
+            )
+            if valid is not None:
+                summary["skipped_valid"] += 1
+                summary["processed_ciks"].append(str(cik))
+                continue
+            fundamental, attempts = _load_with_retry(
                 lambda s, c, config: load_one_fundamental(
                     sec, s, c, config, force_refresh_parsed=True
                 ),
                 symbol, cik, cfg, sleep=sleep, on_retry=rotate_transport_session,
             )
-            # A successful function return does not guarantee persistence:
-            # companyfacts can lag a recent accession and intentionally
-            # suppress the parsed write. Count it as INCOMPLETE, not success.
+            # Readback is still required. A rejected cache can reflect an
+            # observed evidence gap or a write/validation fault.
             valid = load_valid_parsed_fundamental_cache(
                 sec, symbol, cik, cfg, max_age_sec=max_age_sec
             )
-            if valid is None:
-                summary["incomplete"] += 1
-                summary["failed"] += 1
-                pending = _pending_accession(cfg.cache_dir, str(cik))
-                if pending is not None:
-                    summary["pending_ciks"][str(cik)] = {
-                        "symbol": symbol, "accession": pending,
-                    }
-                # SEC HTTP request succeeded; a pending/unpatchable filing is
-                # not a transport outage and must not trip the 5-exception
-                # circuit breaker when valid_skips are interspersed.
-                consecutive_failures = 0
-                log(f"WARNING: {symbol} CIK {cik}: no eligible parsed cache "
-                    "(pending facts, missing cache, or provenance mismatch)")
-            else:
+            if valid is not None:
                 summary["refreshed"] += 1
+                summary["processed_ciks"].append(str(cik))
                 consecutive_failures = 0
                 if attempts > 1:
                     summary["retried_ok"] += 1
-        except SecThrottleCircuitOpen as exc:
-            summary["failed"] += 1
-            summary["aborted"] = True
-            log(f"CIRCUIT OPEN: {exc}")
-            break
+            else:
+                consecutive_failures = 0
+                pending = _pending_accession(cfg.cache_dir, str(cik))
+                reason = _incomplete_reason(fundamental, pending)
+                if reason is None:
+                    summary["failed"] += 1
+                    record_issue(symbol, cik, "failed", "parsed_cache_validation_failed")
+                else:
+                    summary["incomplete"] += 1
+                    summary["processed_ciks"].append(str(cik))
+                    if pending is not None:
+                        summary["pending_ciks"][str(cik)] = {"symbol": symbol, "accession": pending}
+                    record_issue(
+                        symbol, cik, "incomplete", reason,
+                        accession=fundamental.get("fundamental_latest_periodic_accession") or pending,
+                        fallback_status=fundamental.get("fundamental_edgartools_fallback_status"),
+                    )
         except Exception as exc:
             summary["failed"] += 1
-            consecutive_failures += 1
+            # A failure in optional exact-filing retrieval does not imply
+            # the main SEC client is unhealthy.
+            consecutive_failures = 0 if isinstance(exc, SecFilingFallbackError) else consecutive_failures + 1
+            record_issue(symbol, cik, "failed", **_failure_details(exc))
+            if isinstance(exc, SecThrottleCircuitOpen):
+                summary["aborted"] = True
+                log(f"CIRCUIT OPEN: {exc}")
+                break
             log(f"WARNING: {symbol} CIK {cik}: {type(exc).__name__}: {exc}")
 
         if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
@@ -416,6 +463,7 @@ def run_sec_prewarm(
         ),
         monitor=monitor,
         submissions_ttl_sec=int(max_age_hours * 3600),
+        strict_cache_writes=True,
     )
     try:
         symbols, sources = collect_symbols(repo, cfg)

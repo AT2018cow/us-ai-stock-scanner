@@ -17,7 +17,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from ai_value_scanner.scanner import (
-    RequestRateLimiter, SecClient, ScanConfig, load_one_fundamental,
+    RequestRateLimiter, SecCacheWriteError, SecClient, SecFilingFallbackError,
+    ScanConfig, load_one_fundamental,
     _submissions_latest_relevant_filing,
 )
 from refresh_sec_cache import record_pending_streaks, _pending_accession
@@ -186,6 +187,24 @@ class ColdWriteHitTests(unittest.TestCase):
             self.assertEqual(second["fundamental_operating_entity_verified"],
                              first["fundamental_operating_entity_verified"])
             self.assertEqual(sec.calls, ["map"])
+
+            old_bytes = parsed.read_bytes()
+            with patch(
+                "ai_value_scanner.scanner.fetch_usd_10q_companyfacts_patch",
+                return_value=SimpleNamespace(status="not_needed", used=False),
+            ), patch("ai_value_scanner.scanner.os.replace", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(SecCacheWriteError, "cannot write parsed_fund"):
+                    load_one_fundamental(sec, "AAPL", cik, cfg, force_refresh_parsed=True)
+            self.assertEqual(parsed.read_bytes(), old_bytes)
+            self.assertEqual(list(root.glob("*.tmp")), [])
+
+            with patch(
+                "ai_value_scanner.scanner.fetch_usd_10q_companyfacts_patch",
+                return_value=SimpleNamespace(status="xbrl_unavailable", used=False, error="timeout"),
+            ):
+                with self.assertRaisesRegex(SecFilingFallbackError, "xbrl_unavailable"):
+                    load_one_fundamental(sec, "AAPL", cik, cfg, force_refresh_parsed=True)
+            self.assertEqual(parsed.read_bytes(), old_bytes)
 
 
 if __name__ == "__main__":

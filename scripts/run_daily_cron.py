@@ -58,8 +58,8 @@ def run_daily_scan_after_prewarm(
 
     Forces a short Alpaca freshness window (default 1h) so the cron scan
     always fetches fresh post-close market data even if a manual scan ran the
-    night before, while 100% reusing the SEC parsed caches just written by
-    Stage 1 (they are minutes old). Pure decision logic; all network I/O
+    night before, while reusing eligible SEC parsed caches written by
+    Stage 1. Pure decision logic; all network I/O
     stays inside ``scan_fn``/``run_scan_with_status``.
 
     R04: when the scan callable returns a structured ``ScanRunStatus``, the
@@ -149,16 +149,27 @@ def _run_attempt(
     )
     blocked = bool(summary["aborted"] or summary["conflicted"])
     prewarm_failed = bool(summary["failed"] or blocked)
-    receipt["prewarm_status"] = "failed" if prewarm_failed else "succeeded"
+    prewarm_reason = None
+    if prewarm_failed:
+        receipt["prewarm_status"] = "failed"
+        prewarm_reason = "sec_prewarm_failed"
+    elif summary["incomplete"]:
+        receipt["prewarm_status"] = "incomplete"
+        prewarm_reason = "sec_prewarm_incomplete"
+    else:
+        receipt["prewarm_status"] = "succeeded"
     receipt["prewarm_counts"] = {
         key: summary[key]
         for key in ("total", "refreshed", "skipped_valid", "failed", "incomplete")
         if key in summary
     }
+    receipt["prewarm_counts"]["unmapped"] = len(summary["no_cik"])
+    receipt["prewarm_counts"]["conflicted"] = len(summary["conflicted"])
+    receipt["prewarm_issues"] = summary.get("issues", [])
     if args.skip_scan or args.limit > 0 or blocked:
         receipt.update(
             status="failed" if prewarm_failed else "prewarm_only",
-            reason_code="sec_prewarm_failed" if prewarm_failed else None,
+            reason_code=prewarm_reason,
         )
         return int(prewarm_failed)
 
@@ -210,7 +221,7 @@ def _run_attempt(
         receipt["decision_snapshot_root"] = result.get("decision_snapshot_root")
     else:
         receipt["status"] = "reused" if result["decision_output_status"] == "reused" else "published"
-    receipt["reason_code"] = "sec_prewarm_failed" if prewarm_failed else None
+    receipt["reason_code"] = prewarm_reason
     if result.get("shadow_status") == "failed":
         log("WARNING: v2 shadow snapshot failed while the main snapshot was published")
     return int(prewarm_failed)
