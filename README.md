@@ -2,12 +2,12 @@
 
 基于 Alpaca 行情/交易元数据与 SEC EDGAR 基本面数据，构建低频、可解释的美国上市公司人工选股研究工具。
 
-**v1.4.0 新增离线报告首页。** 正式生产批处理会在本地生成 `outputs/reports/index.html`。收藏后可直接阅读最近发布的日报、周报，从名单进入个股详报，也可以按交易日回看历史。整份 `reports/` 可复制到另一台电脑离线阅读。升级后先执行一次 `python -m pip install -e .` 安装导出依赖。[阅读目录说明](outputs/reports/README.md)
+**日常使用从报告首页开始。** 打开 `outputs/reports/index.html` 查看最近发布的正式收盘日期、上期以来的变化、专题及下行研究状态。选“跟踪与个人复核”延续已有判断，或选“发现新机会”查看同等名额下的新晋公司。输入任意股票代码可查询榜外原因和当期证据。[使用手册](docs/swing_trading_user_guide.md) · [阅读目录说明](outputs/reports/README.md)
 
 **v1.3.0 增加中短线复核工具。** 正式名单可以检查时效和完整性，日报、周报和详报补充 `Ready` 年龄及复核条件。可按需开启自选股跟踪、收盘形态、开盘卡和中线视图，并记录人工复核及纸面路径。[使用手册与报告字段](docs/swing_trading_user_guide.md)
 
 > **当前运行状态（2026-10-15 MVP v2 已默认启用）：**
-> - **生产配置默认输出 MVP v2**：生产入口为 `configs/config.production.json`（有效参数等同防守档 `config.risk_off.json`，档案身份为 `production`）；它与 `configs/config.risk_on.json`、`configs/config.strict_candidate.json` 均已默认设置 `"decision_policy_version": "v2", "report_layout_version": "v2"`。直接运行 `python run_scan.py --config configs/config.production.json` 即可产出完整的 MVP v2 选股结果与 v2 折叠卡片式报告（如需回退旧版可传 `--decision-policy-version v1 --report-layout-version v1`）。详见下文 **「3.4.2 MVP v2 选股策略详解与使用方式」** 及内部交接台账 [docs/mvp_v2_completion_and_handoff_20261015.md](docs/mvp_v2_completion_and_handoff_20261015.md)。
+> - **生产配置默认输出 MVP v2**：生产入口为 `configs/config.production.json`（有效参数等同防守档 `config.risk_off.json`，档案身份为 `production`）；它与 `configs/config.risk_on.json`、`configs/config.strict_candidate.json` 均已默认设置 `"decision_policy_version": "v2", "report_layout_version": "v2"`。日常生成报告使用 `python scripts/run_daily_cron.py`。需要单独运行扫描阶段或覆盖策略版本时，见 §3.4 和 §7。详见下文 **「3.4.2 MVP v2 选股策略详解与使用方式」** 及内部交接台账 [docs/mvp_v2_completion_and_handoff_20261015.md](docs/mvp_v2_completion_and_handoff_20261015.md)。
 > - **通用三源候选池发现（Opt-In）**：扫描器支持通过 `discovery_source_files` 接入独立的 **US Core Universe / Thematic Universe / Manual Research Universe** CSV（见 [docs/general_purpose_discovery_and_quality_v2_design.md](docs/general_purpose_discovery_and_quality_v2_design.md) 与 [docs/general_discovery_implementation.md](docs/general_discovery_implementation.md)）。
 
 > **当前产品目标（北极星）：**
@@ -62,7 +62,11 @@ Entry Quality → Action List + Detailed Report → prospective observation。
 
 ## 3. 快速开始
 
-若已有定时任务和报告文件，直接用浏览器打开 `outputs/reports/index.html`。首次部署按 §3.1–3.2 安装和配置，把 §3.4.0 的命令放入已有调度器，在美股收盘至少 20 分钟后运行。每期报告随正式全量扫描自动生成，全程无需输入。
+| 想做的事 | 入口 |
+| --- | --- |
+| 阅读已有结果 | 用浏览器打开 `outputs/reports/index.html`。可直接选择交易日、阅读预算和自选股。 |
+| 首次部署或生成今天的正式名单 | 完成 §3.1–3.2 后，美股收盘满 20 分钟运行 `.venv/bin/python scripts/run_daily_cron.py`。同一命令也可放入现有调度器。 |
+| 研究阈值或排查运行 | “比较高级设置”可比较当期的名额、排序和现金空位。配置说明见 §6，历史重放见 §11。 |
 
 ### 3.1 初始化环境
 
@@ -111,16 +115,10 @@ python scripts/refresh_ai_watchlist.py --config configs/config.production.json -
 
 ### 3.4 运行扫描
 
-示例（限制扫描数量）：
+仅运行扫描阶段时，默认读取生产配置并覆盖全量 watchlist。
 
 ```bash
-python run_scan.py --config configs/config.production.json --max-symbols 300
-```
-
-全量 watchlist：
-
-```bash
-python run_scan.py --config configs/config.production.json
+python run_scan.py
 ```
 
 ### 3.4.0 每日定时任务（SEC 预热 + 全量扫描）
@@ -128,7 +126,7 @@ python run_scan.py --config configs/config.production.json
 每日 cron 使用专用编排器 `scripts/run_daily_cron.py`（职责分离设计）：
 
 ```bash
-python scripts/run_daily_cron.py --config configs/config.production.json
+python scripts/run_daily_cron.py
 ```
 
 - **Stage 1（SEC 预热）**：调用 `refresh_sec_cache.run_sec_prewarm(...)`，默认
@@ -818,7 +816,7 @@ python run_scan.py --help
 
 常用参数：
 - `--config`：配置文件路径（默认 `configs/config.production.json`）
-- `--max-symbols`：样本上限（在 watchlist 内按快照成交额降序截取）
+- `--max-symbols`：样本上限。例如 `python run_scan.py --max-symbols 100` 会在 watchlist 内按成交额截取，并写入单独的样本目录。
 - `--output`：主结果 CSV 路径
 - `--diagnostics-output`：过滤诊断输出基路径
 - `--network-report-output`：网络诊断 JSON 路径
@@ -872,7 +870,7 @@ python run_scan.py --help
 python scripts/export_reading_reports.py --include-history
 ```
 
-导出只读取本地快照，无需行情或 SEC 凭证。省略 `--include-history` 仅重新导出最新一期。若阅读页生成失败，批处理以 `reading_report_export_failed` 报错，首页保留上次成功发布的日期。可用该导出命令修复阅读页。
+导出只读取本地快照，无需行情或 SEC 凭证。省略 `--include-history` 仅重新导出最新一期。若阅读页生成失败，批处理以 `reading_report_export_failed` 报错，首页保留上次成功发布的日期。可用该导出命令修复阅读页。个人结论、来源、等待条件和阅读预算保存在浏览器中，“我的研究”可单独备份或恢复。兼容旧版本的原始日报、周报和详报仍可从首页进入。[复核方法和证据](docs/review_workflow_acceptance_20261202.md)
 
 报告类产物按"是否入 Git + 是否被冻结文档引用"分层，整理时对号入座：
 
@@ -1287,7 +1285,7 @@ theme_link = 0.40×主题ETF共识 + 0.15×主题基准联动 + 0.10×backlog（
 主题扫描**不归档** watchlist 快照（`archive_watchlist_snapshots=false`），不进入
 AI 的 PIT 序列。阶段 3（试点接入）前的校准积压见设计文档。
 
-### 13.19 `scripts/daily_run.py` —— 每日运行入口（推荐）
+### 13.19 `scripts/daily_run.py` —— 历史观察与纸面 cohort 入口
 
 ```bash
 .venv/bin/python scripts/daily_run.py  # 美国市场工作日：三套观察流；周五冻结周度 paper cohort

@@ -1079,7 +1079,7 @@ class TestReuseAndValidation(unittest.TestCase):
 
     def test_renderer_revision_bumped(self) -> None:
         self.assertEqual(
-            REPORT_RENDERER_REVISION, "mvp_report_renderer_2026-11-24b"
+            REPORT_RENDERER_REVISION, "mvp_report_renderer_2026-12-02c"
         )
 
 

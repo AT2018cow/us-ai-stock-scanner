@@ -6,6 +6,8 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [七项改进 Goal](review_workflow_goal_20261202.md) · [使用与验收](review_workflow_acceptance_20261202.md) · [研究依据及逐日对照](review_workflow_proposal_20261202.md)。涵盖默认入口、报告阅读、判断归因、发现视图、个人研究和高级比较。
+
 - [中短线人工交易辅助实施与验收方案](agent_specs/swing_trading_implementation_and_validation_20261124.md) — 六个改进与五项能力的交付映射、代码入口、测试、冻结回放及前瞻验收。
 
 - `product_direction_low_frequency_manual_selection.md` — Product north star: low-frequency, human-decision-support stock selection (`Company Quality × Entry Quality → Action List → Detailed Report`).
@@ -38,7 +40,7 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 2. Active Policy & Operational Specs
 
-- [v1.3.0 中短线选股与复核手册](swing_trading_user_guide.md) — 日常运行、可选配置、报告字段、次日开盘复核与前向台账。
+- [中短线选股与复核手册](swing_trading_user_guide.md) — 报告首页、个人笔记与提醒、发布排查、次日开盘复核和前向台账。
 
 - [2026-11-06 本轮修改与使用影响](changes_and_usage_20261106.md) — 统一说明日常命令、收盘门禁、SIP/IEX、旧快照/缓存、报告变化及研究工具兼容性。
 - `company_quality_v1_policy.md` — Pre-registered Company Quality v1 components, thresholds, and coverage rules.

@@ -17,9 +17,10 @@ from ai_value_scanner.decision import build_stock_decisions
 from ai_value_scanner.market_data import official_eod_window, sip_publication_window
 from ai_value_scanner.reporting.publication import latest_list_status, write_publication_attempt
 from ai_value_scanner.reporting.reader import export_reading_reports
-from ai_value_scanner.reporting.snapshot import write_decision_snapshot
+from ai_value_scanner.reporting.snapshot import load_snapshot_decisions, write_decision_snapshot
 from ai_value_scanner.scanner import write_latest_decision_pointer
 from ai_value_scanner.validation.decision_snapshot import validate_snapshot
+from test_code_review_repair_r07_alerts import BASE as READY_METRICS
 
 
 def clock(token: str) -> datetime:
@@ -36,12 +37,12 @@ class PublicationTests(unittest.TestCase):
         self.addCleanup(scanner_clock.stop)
         self.scanner_clock.now.return_value = clock("2026-11-23T23:05:00")
 
-    def _snapshot(self, day, *, mode="sip_eod", feed="sip", validate=False):
+    def _snapshot(self, day, *, mode="sip_eod", feed="sip", validate=False, metrics=None, previous=None):
         provenance = {"market_data_mode": mode, "market_data_feed": feed}
         decisions = build_stock_decisions(
-            pd.DataFrame([{"symbol": "AAA", "market_asof": day}]),
+            pd.DataFrame([{**(metrics or {}), "symbol": "AAA", "market_asof": day}]),
             decision_date=day, generated_at_utc=f"{day}T23:00:00+00:00",
-            run_provenance=provenance, policy_version="v2",
+            run_provenance=provenance, policy_version="v2", previous_by_symbol=previous,
         )
         return write_decision_snapshot(
             output_root=self.root, strategy_style="production", decisions=decisions,
@@ -193,7 +194,7 @@ class PublicationTests(unittest.TestCase):
         digest = current.decisions_jsonl.read_bytes()
         self._publish("2026-11-20")
         export_reading_reports(self.root)
-        self.assertNotIn("2026-11-19", index.read_text())
+        self.assertNotIn("history/2026-11-19/daily.html", index.read_text())
         export_reading_reports(self.root, include_history=True)
         home = index.read_text()
         self.assertIn("最近发布 · 2026-11-20", home)
@@ -234,6 +235,49 @@ class PublicationTests(unittest.TestCase):
         source.write_bytes(original)
         export_reading_reports(self.root)
         self.assertIn("最近发布 · 2026-11-20", index.read_text())
+
+    def test_malformed_prior_keeps_current_report_available(self):
+        prior = self._snapshot("2026-11-19")
+        manifest = json.loads(prior.run_manifest_json.read_text())
+        self._snapshot("2026-11-20")
+        self._publish("2026-11-20")
+        for include_history, malformed in (
+            (False, []),
+            (True, {"input_provenance": ["sip_eod"]}),
+            (True, {**manifest, "candidate_universe": {"exclusion_reason_counts": ["bad"]}}),
+        ):
+            with self.subTest(include_history=include_history, malformed=malformed):
+                prior.run_manifest_json.write_text(json.dumps(malformed))
+                with self.assertLogs("ai_value_scanner.reporting.reader", level="WARNING"):
+                    index = export_reading_reports(self.root, include_history=include_history)
+                self.assertIn("最近发布 · 2026-11-20", index.read_text())
+                self.assertNotIn("history/2026-11-19/daily.html", index.read_text())
+                self.assertIn('"previousDigest":null', self._research_data(index))
+
+    def _research_data(self, index):
+        return (index.parent / "history/2026-11-20/review-data.js").read_text(encoding="utf-8")
+
+    def test_issuer_change_does_not_display_the_previous_action(self):
+        for cik, comparable in (("1", True), ("2", False), (None, False)):
+            with self.subTest(cik=cik), tempfile.TemporaryDirectory() as tmp:
+                self.root = Path(tmp)
+                prior = self._snapshot("2026-11-19", metrics={"cik": "0000000001"})
+                previous = load_snapshot_decisions(prior.root)[0]
+                current = self._snapshot(
+                    "2026-11-20", metrics={**READY_METRICS, "cik": cik}, previous={"AAA": previous},
+                    validate=True,
+                )
+                (decision,) = load_snapshot_decisions(current.root)
+                self.assertNotEqual(previous.action_state, decision.action_state)
+                self.assertEqual(decision.previous_action_state, previous.action_state)
+                transitions = "降低关注 →"
+                self.assertEqual(transitions in current.action_list_md.read_text(), comparable)
+                self.assertEqual("Changed State" in current.action_list_md.read_text(), comparable)
+                self._publish("2026-11-20")
+                script = self._research_data(export_reading_reports(self.root)).strip()
+                record = json.loads(script.removeprefix("window.receiveResearchDay(").removesuffix(");"))["records"][0]
+                self.assertEqual(record["change"]["comparable"], comparable)
+                self.assertEqual(transitions in record["judgment"], comparable)
 
     def test_same_date_non_sip_snapshot_is_not_current(self):
         self._snapshot("2026-11-23", mode="snapshot", feed="iex")

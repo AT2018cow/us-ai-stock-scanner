@@ -36,6 +36,7 @@ from ai_value_scanner.reporting.decision import (
     render_action_list,
     render_detailed_report,
 )
+from ai_value_scanner.reporting.review_brief import report_decision
 from ai_value_scanner.reporting.revisions import (
     COMPATIBLE_RENDERER_REVISIONS,
     LIST_CONTEXT_RENDERER_REVISIONS,
@@ -499,6 +500,7 @@ def write_decision_snapshot(
             render_action_list(
                 daily_tuple,
                 title="Daily Action List",
+                offline_review_link=(input_provenance or {}).get("offline_review_link"),
                 cadence="daily",
                 layout_version=layout_version,
                 all_decisions=decisions_tuple,
@@ -517,6 +519,7 @@ def write_decision_snapshot(
             render_action_list(
                 weekly_tuple,
                 title="Weekly Review List",
+                offline_review_link=(input_provenance or {}).get("offline_review_link"),
                 cadence="weekly",
                 layout_version=layout_version,
                 all_decisions=decisions_tuple,
@@ -540,6 +543,7 @@ def write_decision_snapshot(
             daily=daily_tuple,
             weekly=weekly_tuple,
             decisions=decisions_tuple,
+            renderer_revision=renderer_revision,
         )
         (tmp_root / "state_change_alerts.jsonl").write_text(
             _mappings_to_jsonl(alert_rows),
@@ -568,6 +572,7 @@ def write_decision_snapshot(
         detailed_symbols = collect_detailed_report_symbols(
             daily=daily_tuple, weekly=weekly_tuple, decisions=decisions_tuple,
             layout_version=layout_version, followed_stocks=followed_rows,
+            renderer_revision=renderer_revision,
         )
         for symbol in sorted(detailed_symbols):
             (detailed_dir / f"{symbol}.md").write_text(
@@ -704,6 +709,7 @@ def collect_detailed_report_symbols(
     decisions: Iterable[StockDecision],
     layout_version: str,
     followed_stocks: Iterable[Mapping[str, Any]] | None = None,
+    renderer_revision: str | None = REPORT_RENDERER_REVISION,
 ) -> set[str]:
     """All symbols whose detailed page is linked from the snapshot reports.
 
@@ -713,7 +719,7 @@ def collect_detailed_report_symbols(
     """
     daily_tuple = tuple(daily)
     weekly_tuple = tuple(weekly)
-    decisions_tuple = tuple(decisions)
+    decisions_tuple = tuple(report_decision(d, renderer_revision) for d in decisions)
     symbols = {decision.symbol for decision in (*weekly_tuple, *daily_tuple)}
     symbols.update(row["symbol"] for row in followed_stocks or () if row["detail"])
     if layout_version != "v2":
@@ -743,6 +749,7 @@ def build_state_change_alert_records(
     weekly: Iterable[StockDecision],
     decisions: Iterable[StockDecision],
     cap: int = DEFAULT_ATTENTION_CAP,
+    renderer_revision: str | None = REPORT_RENDERER_REVISION,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Canonical downgrade-alert selection shared by writer and validator (R07).
 
@@ -752,7 +759,7 @@ def build_state_change_alert_records(
     """
     daily_tuple = tuple(daily)
     weekly_tuple = tuple(weekly)
-    decisions_tuple = tuple(decisions)
+    decisions_tuple = tuple(report_decision(d, renderer_revision) for d in decisions)
     daily_selection = select_state_change_alerts(
         decisions_tuple,
         exclude_symbols={decision.symbol for decision in daily_tuple},

@@ -14,6 +14,7 @@ from ai_value_scanner.decision.discovery import validate_discovery_snapshot
 from ai_value_scanner.decision.entry import (
     ENTRY_POLICY_VERSION,
     ENTRY_V2_POLICY_VERSION,
+    defensive_confirmation_gates,
 )
 from ai_value_scanner.decision.quality import (
     QUALITY_POLICY_VERSION,
@@ -278,14 +279,29 @@ def validate_snapshot(
     if any((decision.medium_review is not None) != (medium_version == MEDIUM_REVIEW_VERSION) for decision in decisions):
         errors.append("medium review evidence does not match the manifest feature version")
     from ai_value_scanner.fundamentals.coverage import FINANCIAL_COVERAGE_VERSION, business_context, filing_identity_error
-    from ai_value_scanner.reporting.revisions import MEDIUM_FINANCIAL_RENDERER_REVISION
+    from ai_value_scanner.reporting.revisions import MEDIUM_FINANCIAL_RENDERER_REVISIONS
 
     coverage_version = run_inputs.get("financial_coverage_version")
     if coverage_version not in (None, FINANCIAL_COVERAGE_VERSION):
         errors.append(f"unsupported financial_coverage_version {coverage_version!r}")
-    if (medium_version or coverage_version) and manifest.get("report_renderer_revision") != MEDIUM_FINANCIAL_RENDERER_REVISION:
+    if (medium_version or coverage_version) and manifest.get("report_renderer_revision") not in MEDIUM_FINANCIAL_RENDERER_REVISIONS:
         errors.append("medium or financial review requires its versioned renderer")
     for decision in decisions:
+        for gate in decision.entry.gate_results:
+            if not gate.components:
+                continue
+            observed = {c.metric: c.observed for c in gate.components}
+            valid = gate.gate_key == "market_regime" and all(
+                v is None or type(v) in (int, float) for v in observed.values()
+            )
+            if valid:
+                expected_legs = defensive_confirmation_gates(observed.get("relative_strength_60d_qqq"),
+                                                             observed.get("return_20d"))
+                passes = all(leg.status == "PASS" for leg in expected_legs)
+                valid = (gate.components == expected_legs and gate.status == ("PASS" if passes else "BLOCK")
+                         and gate.blocking == (not passes))
+            if not valid:
+                errors.append(f"{decision.symbol}: invalid component evidence for {gate.gate_key}")
         coverage = decision.financial_review
         if coverage is None:
             continue
@@ -792,7 +808,7 @@ def validate_snapshot(
                 (actual_daily, set(daily_symbols)), (actual_weekly, set(weekly_symbols))
             ):
                 for symbol, days in re.findall(
-                    r"^<summary><b>#\d+ ([^<> ]+)</b> \[(?:NEW|LIST (\d+)d(?: · GRACE 1/2)?)\]",
+                    r"^<summary><b>(?:#\d+ )?([^<> ]+)</b> \[(?:NEW|LIST (\d+)d(?: · GRACE 1/2)?)\]",
                     report, re.MULTILINE,
                 ):
                     if symbol not in symbols_in_list:
@@ -813,8 +829,15 @@ def validate_snapshot(
             legacy_lists_paused = (
                 isinstance(provenance, dict) and provenance.get("legacy_lists_paused") is True
             )
+        offline_link = run_inputs.get("offline_review_link")
+        if offline_link is not None and offline_link not in (
+            f"../../reports/review.html?day={manifest_date}", f"../../../reports/review.html?day={manifest_date}"
+        ):
+            errors.append("offline review link does not match the archived session")
+            offline_link = None
         expected_daily = render_action_list(
             daily,
+            offline_review_link=offline_link,
             title="Daily Action List",
             cadence="daily",
             layout_version=layout_version,
@@ -834,6 +857,7 @@ def validate_snapshot(
 
         expected_weekly = render_action_list(
             weekly,
+            offline_review_link=offline_link,
             title="Weekly Review List",
             cadence="weekly",
             layout_version=layout_version,
@@ -857,6 +881,7 @@ def validate_snapshot(
             decisions=decisions,
             layout_version=layout_version,
             followed_stocks=followed_stocks,
+            renderer_revision=renderer_revision,
         )
         for symbol in sorted(detail_symbols):
             path = required["detailed"] / f"{symbol}.md"
@@ -920,6 +945,7 @@ def validate_snapshot(
             daily=daily,
             weekly=weekly,
             decisions=decisions,
+            renderer_revision=renderer_revision,
         )
         if manifest_alerts.get("policy") != expected_alert_summary["policy"]:
             errors.append("state_change_alerts policy version mismatch")

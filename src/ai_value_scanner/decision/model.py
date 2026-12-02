@@ -79,6 +79,7 @@ class EntryGateResult:
     target: str
     reason: str
     policy_version: str
+    components: tuple[EntryGateResult, ...] = ()
 
     def __post_init__(self) -> None:
         if self.status not in {
@@ -189,6 +190,7 @@ def _gate_result_to_dict(item: EntryGateResult) -> dict[str, Any]:
         "target": item.target,
         "reason": item.reason,
         "policy_version": item.policy_version,
+        **({"components": [_gate_result_to_dict(leg) for leg in item.components]} if item.components else {}),
     }
 
 
@@ -203,6 +205,7 @@ def _gate_result_from_dict(payload: Mapping[str, Any]) -> EntryGateResult:
         target=str(payload.get("target") or ""),
         reason=str(payload.get("reason") or ""),
         policy_version=str(payload.get("policy_version") or ""),
+        components=tuple(_gate_result_from_dict(leg) for leg in payload.get("components", ())),
     )
 
 

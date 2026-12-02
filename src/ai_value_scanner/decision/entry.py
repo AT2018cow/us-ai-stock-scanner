@@ -111,6 +111,7 @@ def _gate(
     target: str,
     reason: str,
     policy_version: str,
+    components: tuple[EntryGateResult, ...] = (),
 ) -> EntryGateResult:
     return EntryGateResult(
         gate_key=gate_key,
@@ -122,7 +123,33 @@ def _gate(
         target=target,
         reason=reason,
         policy_version=policy_version,
+        components=components,
     )
+
+
+def defensive_confirmation_gates(
+    relative_strength: float | None, return_20d: float | None, *, archived_rounded: bool = False,
+) -> tuple[EntryGateResult, ...]:
+    """The two AND conditions of the defensive market rule, also used to explain frozen inputs."""
+    legs = []
+    for key, label, observed, minimum in (
+        ("relative_strength_60d_qqq", "60d return relative to QQQ", relative_strength, 0.05),
+        ("return_20d", "20d return", return_20d, 0.0),
+    ):
+        # Older archives rounded independent gate observations to six decimals.
+        # An observation on the boundary cannot establish which side it was on.
+        if observed is not None and not math.isfinite(observed):
+            observed = None
+        if observed is None or (archived_rounded and observed == minimum):
+            status = "UNKNOWN"
+        else:
+            status = "PASS" if observed >= minimum else "BLOCK"
+        legs.append(_gate(
+            gate_key=key, gate_label=label, status=status, blocking=status != "PASS",
+            metric=key, observed=observed, target=f">= {minimum:.0%}",
+            reason="Required in a defensive market.", policy_version=ENTRY_POLICY_VERSION,
+        ))
+    return tuple(legs)
 
 
 def _fmt_ratio(value: float) -> str:
@@ -153,6 +180,7 @@ def _build_v1_gate_results(
     overextension_reasons: list[str],
     defensive_regime: bool,
     defensive_ready: bool,
+    defensive_components: tuple[EntryGateResult, ...],
     regime_supportive: bool,
     ready_rs60_min: float,
 ) -> tuple[EntryGateResult, ...]:
@@ -660,6 +688,7 @@ def _build_v1_gate_results(
             target="Supportive, or RS>=+5% & 20d>=0% when defensive",
             reason=regime_reason,
             policy_version=policy_version,
+            components=defensive_components,
         )
     )
     return tuple(gates)
@@ -1458,15 +1487,8 @@ def _build_entry_with_thresholds(
         and drawdown <= 0.22
         and volatility_ready
     )
-    defensive_ready = bool(
-        not defensive_regime
-        or (
-            relative_strength is not None
-            and relative_strength >= 0.05
-            and return_20d is not None
-            and return_20d >= 0.0
-        )
-    )
+    defensive_components = defensive_confirmation_gates(relative_strength, return_20d) if defensive_regime else ()
+    defensive_ready = all(leg.status == "PASS" for leg in defensive_components)
 
     if insufficient_reason:
         state = EntryState.INSUFFICIENT_DATA
@@ -1498,6 +1520,7 @@ def _build_entry_with_thresholds(
         overextension_reasons=overextension_reasons,
         defensive_regime=defensive_regime,
         defensive_ready=defensive_ready,
+        defensive_components=defensive_components,
         regime_supportive=regime_supportive,
         ready_rs60_min=ready_rs60_min,
     )
@@ -1556,14 +1579,8 @@ def _v2_core_uptrend_ready_except_extension(
     regime = str(metrics.get("regime", "") or "").strip().lower()
     benchmark_trend_ok = _optional_bool(metrics.get("benchmark_trend_ok"))
     defensive_regime = regime == "down" or benchmark_trend_ok is False
-    defensive_entry_ok = (
-        not defensive_regime
-        or (
-            relative_strength is not None
-            and relative_strength >= 0.05
-            and return_20d is not None
-            and return_20d >= 0.0
-        )
+    defensive_entry_ok = not defensive_regime or all(
+        leg.status == "PASS" for leg in defensive_confirmation_gates(relative_strength, return_20d)
     )
     _ = overextended_return20_gt
     return bool(

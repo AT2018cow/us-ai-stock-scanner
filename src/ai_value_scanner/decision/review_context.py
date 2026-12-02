@@ -20,6 +20,9 @@ def build_review_context(metrics: Mapping[str, Any]) -> dict[str, str | float | 
     market_cap = finite_number(metrics.get('market_cap'))
     gaap = finite_number(metrics.get('net_income'))
     adjusted = finite_number(metrics.get('adjusted_net_income'))
+    out['review_ocf_growth'] = finite_number(metrics.get('operating_cash_flow_growth'))
+    direction = metrics.get('operating_cash_flow_growth_direction')
+    out['review_ocf_direction'] = direction if isinstance(direction, str) else None
     out['review_valuation_basis'] = 'Current market cap / TTM income; fixed price and shares, no fair-value forecast'
     out['review_earnings_calendar_status'] = 'Unverified: filing age is not a confirmed earnings-release date'
     out['review_gaap_pe'] = _positive_multiple(market_cap, gaap)

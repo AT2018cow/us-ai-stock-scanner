@@ -1,24 +1,38 @@
 # 中短线选股与复核手册
 
-v1.3.0 在原有 Company Quality × Entry Quality 和日报 Top-15 的基础上，增加正式名单状态检查、信号年龄与复核条件、可选的开盘和中线证据，以及可追溯的人工复核和纸面比较。用日报决定先研究谁，用详报核对证据，用盘中价格判断收盘后形成的计划是否仍有空间。
+用日报决定先研究谁，用详报核对证据，在「我的研究」记录判断与下次复核条件。需要继续跟踪盘中价格或开展可追溯的纸面比较时，再使用相应工具。
 
 ## 每天从同一个首页看报告
 
-从 v1.4.0 起，可用浏览器打开并收藏 `outputs/reports/index.html`。首页标明最近发布的美股交易日，选 **阅读日报** 看当日名单，选 **阅读周报** 看更广的复核名单。卡片里的 **Full Report →** 通往个股详报。首页下方可按日期查看旧报告。复制整个 `reports/` 文件夹即可离线阅读，内部链接仍然可用。
+在浏览器打开并收藏 `outputs/reports/index.html`。首页显示最近发布的美股交易日、上期以来的进出名单，以及专题筛选和下行研究状态。
+
+- **跟踪与个人复核**使用当期正式日报，可设置每次先读的股票数量。想知道某家公司为何入榜或落榜，可直接搜索代码，查看当期判断和归档证据。
+- **发现新机会**在相同阅读名额下，最多用三个稳定留存股的阅读位展示新晋优先复核股。展开**超出本次阅读预算**或**正式跟踪日报全名单**可回看其余股票。选**全部变化**可查两期之间可核验的变化。
+- **阅读日报**和**阅读周报**打开正式名单的阅读副本。卡片里的 **Full Report →** 通往个股详报。首页下方可按日期回看已导出的报告。
 
 报告文件布局见[阅读目录说明](../outputs/reports/README.md)，快照、缓存和研究数据的用途见[输出目录说明](../outputs/README.md)。
 
 首次部署或升级时在仓库根目录执行 `.venv/bin/python -m pip install -e .`。将以下生产命令交给现有定时任务，在美股收盘至少 20 分钟后运行。之后读者只需打开首页。
 
 ```bash
-.venv/bin/python scripts/run_daily_cron.py --config configs/config.production.json
+.venv/bin/python scripts/run_daily_cron.py
 ```
 
 首次升级若希望把已有生产 SIP 归档也放上首页，可一次执行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。使用独立 `--decision-output-root` 时，对导出命令传入相同路径的 `--snapshot-root`。根目录名为 `decisions` 时，阅读目录位于同级的 `reports/`，其他名称则位于该根目录内的 `reports/`。
 
+## 保存个人判断与复核提醒
+
+1. 从首页打开**跟踪与个人复核**，选择股票或按代码搜索。在公司判断下方选择深入研究、等待条件或放弃本次判断，填写结论、支持证据、证据来源及失效条件。只想留在自选时，选择**加入自选**。
+2. 在**下次再看**选择提醒条件并点**保存本期记录**。例如，选择**经营现金流同比增速提高**后，只要可比归档里的同比增速提高，就会提示复核，包括申报编号未变、上年同期现金流更正的情况。证据缺失或两期同比口径不一致时会提示待核验。
+3. 次日打开**我的研究**查看提醒。复核后可记录新判断或保存为**本期已复核**。如果公司已不在当前报告中，或同一代码已换成另一发行人，仍可找到原代码与 CIK 的条目，点**停止跟踪，保留记录**。原笔记继续出现在记录历史中。
+
+笔记与阅读预算存于当前浏览器的本地报告路径。其他标签页保存笔记或调整预算时，当前页的提醒和列表可更新，正在编辑的笔记草稿会保留。复制整个 `reports/` 可带走阅读页，移动目录、更换浏览器或设备前，请在**我的研究**另行导出 JSON 备份。复制后的页面可用**导入 JSON**恢复。浏览器限制本地保存时，在关闭当前页前导出备份。
+
 ## 首页日期落后时排查发布状态
 
 首页显示最近成功导出的日期。若应有的新一期尚未出现，可查看正式名单状态和运行回执。若回执为 `reading_report_export_failed`，修复输出目录或归档中报错的原因后，单独执行 `.venv/bin/python scripts/export_reading_reports.py` 即可重建最新一期，无需重新扫描。
+
+上一个交易日的归档缺失、损坏或不可比时，有效的当期报告仍可导出。首页会说明上期变化待核验，损坏归档所在日期见导出警告。若当期归档本身校验失败，按回执排查。
 
 ```bash
 .venv/bin/python scripts/decision_status.py --style production
@@ -36,9 +50,9 @@ v1.3.0 在原有 Company Quality × Entry Quality 和日报 Top-15 的基础上�
 
 ## 读日报、周报和详报
 
-| 产物 | v1.3.0 的新增内容及读法 |
+| 产物 | 内容及读法 |
 | --- | --- |
-| `action_list.md` / `weekly_review.md` | 卡片增加 **Ready age** 和关键复核门检。 `[NEW]`、`[LIST Nd]` 和 `GRACE 1/2` 仍描述日报榜龄和宽限。启用形态时显示突破、回踩和已知事件摘要，启用中线时增加 **20–60 session context**。提供自选 CSV 时，两份报告都可增加 **Followed Stocks**，包括榜外仍可匹配的股票。 |
+| `action_list.md` / `weekly_review.md` | 先看行动判断和触发条件，再看清单位置、全池名次、**Ready age** 和复核门检。 `[NEW]`、`[LIST Nd]` 和 `GRACE 1/2` 描述日报榜龄和宽限。启用形态时显示突破、回踩和已知事件摘要，启用中线时增加 **20–60 session context**。提供自选 CSV 时，两份报告都可增加 **Followed Stocks**，包括榜外仍可匹配的股票。 |
 | `detailed/<SYMBOL>.md` | **Next Review Conditions** 列出条件、方向、观察值、阈值、余量、状态、时点和理由。余量使用原指标单位，百分比指标的余量以小数记录。按配置增加 **SIP Close Swing Review**、中线同行明细及 **Exact Filing Research**。 |
 | `decisions.jsonl` / `run_manifest.json` | 结构化决策保存 `review_conditions`、`ready_age` 和启用时的 `swing_review`、`medium_review`、`financial_review`。manifest 记录决策文件摘要、报告渲染修订和输入证据。自选跟踪可同时保存结果与前日依据。 |
 
@@ -46,11 +60,13 @@ v1.3.0 在原有 Company Quality × Entry Quality 和日报 Top-15 的基础上�
 
 例如 v2 的 B 级股票需要 Quality 至少 0.68、Quality 置信度至少 0.80，并已达到 `ENTRY_READY` 且 Entry 分数至少 0.80，才符合优先复核条件。要判断还差哪一步，展开详报的 **Next Review Conditions**，重点查看标为 `blocking` 的条目。完整决策规则见 [README 的策略与报告说明](../README.md)。
 
-启用中线或财务影子时，新快照使用 `mvp_report_renderer_2026-11-25a`。当前基础报告修订是 `mvp_report_renderer_2026-11-24b`。查看历史时以各自的 manifest 为准，旧快照可能没有新字段。
+行动变化只在能核验同一发行人时显示。CIK 缺失、代码换发行人或离线阅读页缺少可比上期时，先读当期行动和证据。报告版式以各期 `run_manifest.json` 的 `report_renderer_revision` 为准。重新导出阅读页会保留旧快照及其原始报告。
 
 ## 启用自选、形态、中线或财务证据
 
 先复制生产配置，按需设置下表字段。形态与中线使用 `official_market_mode=sip_eod`，生产配置已满足。路径按仓库根目录解析。
+
+浏览器里的「我的研究」适合个人笔记与提醒。`review_watchlist_csv` 用于随正式快照归档的 **Followed Stocks**，由运行扫描的人维护。
 
 | 配置 | 默认值 | 启用方式 |
 | --- | --- | --- |
@@ -70,6 +86,8 @@ v1.3.0 在原有 Company Quality × Entry Quality 和日报 Top-15 的基础上�
 ```
 
 新报告开关和自选内容随归档冻结。自选 CSV 缺失或有坏行时，`Followed Stocks` 标为不可用，正式名单可以照常发布。财务审计及三源发现池可先用冻结快照离线检查。输入和具体命令见 [收盘形态与开盘复核](swing_setup_opening_review.md) · [财务覆盖、发现池与中线视图](medium_term_coverage_review.md)。
+
+研究排序假设时，可在离线页打开**比较高级设置**。基线可重现时，页面会显示不同财报窗口风险扣分对应的名次、名单成员及现金空位。使用 `--decision-policy-version v1 --enable-v2-shadow` 时，请在 v2 影子目录查看其日报与周报。正式离线复核页对应正式 v1 快照。[比较口径与复现](review_workflow_acceptance_20261202.md#高级策略比较如何解读)
 
 ## 次日看开盘卡和盘中预览
 

@@ -8,6 +8,7 @@ behavior only — grades and states are taken as given, never recomputed.
 from __future__ import annotations
 
 import unittest
+from dataclasses import replace
 
 from ai_value_scanner.decision.model import (
     ActionState,
@@ -137,9 +138,11 @@ class ReportClarityTests(unittest.TestCase):
                              action=ActionState.HOLD_MONITOR,
                              previous=ActionState.PRIORITY_REVIEW,
                              change="Entry Quality ENTRY_READY→WATCH_BREAKOUT.")
-        detailed = render_detailed_report(decision)
+        verified = replace(decision, provenance={"cik": "1", "previous_action_cik": "0000000001"})
+        detailed = render_detailed_report(verified)
         self.assertIn("PRIORITY_REVIEW", detailed)
         self.assertIn("ENTRY_READY→WATCH_BREAKOUT", detailed)
+        self.assertNotIn("ENTRY_READY→WATCH_BREAKOUT", render_detailed_report(decision))
 
     def test_stale_identity_banner_without_false_confidence(self) -> None:
         decision = _stale_identity()

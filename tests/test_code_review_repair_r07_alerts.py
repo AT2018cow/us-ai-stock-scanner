@@ -96,6 +96,7 @@ def _downgraded(symbol="DROPPED", priority=16):
     )
     return replace(
         base,
+        provenance={**base.provenance, "cik": "1", "previous_action_cik": "0000000001"},
         priority=priority,
         previous_action_state=ActionState.PRIORITY_REVIEW,
         state_change_reason="Quality A to C; Action PRIORITY_REVIEW to AVOID",

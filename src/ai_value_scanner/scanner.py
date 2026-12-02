@@ -110,6 +110,7 @@ from ai_value_scanner.features.valuation import (
 
 from ai_value_scanner.strategy.scoring import robust_normalize_score, score_and_rank
 from ai_value_scanner.strategy.rules import (
+    DEFAULT_MOMENTUM_MIN_RETURN_20D,
     HIGH_COVERAGE_HARD_FILTER_METRICS,
     LOW_COVERAGE_HARD_FILTER_METRICS,
     MEDIUM_COVERAGE_HARD_FILTER_METRICS,
@@ -5955,6 +5956,15 @@ def run_scan_with_status(
             cap=decision_attention_cap,
         )
         input_prov_payload = {
+            **({"offline_review_link": (
+                ("../../../" if snapshot_root.name == "decisions" else "../../")
+                + f"reports/review.html?day={decision_date}"
+            )} if eod_session and config.strategy_style == "production" and config.max_symbols is None else {}),
+            "decision_attention_cap": max(1, int(decision_attention_cap)),
+            "momentum_min_return_20d_by_channel": {
+                channel: profile.get("momentum_min_return_20d", DEFAULT_MOMENTUM_MIN_RETURN_20D)
+                for channel, profile in channel_profiles.items()
+            },
             "scan_elapsed_seconds": (finished_at - started_at).total_seconds(),
             "watchlist_csv_path": config.watchlist_csv_path,
             "market_data_feed": alpaca.feed,
@@ -6361,6 +6371,8 @@ def run_scan_with_status(
                     shadow_decisions,
                     cap=decision_attention_cap,
                 )
+                shadow_inputs = dict(input_prov_payload)
+                shadow_inputs.pop("offline_review_link", None)
                 shadow_paths = write_decision_snapshot(
                     output_root=snapshot_root,
                     strategy_style=shadow_style,
@@ -6376,7 +6388,7 @@ def run_scan_with_status(
                     discovery_memberships=discovery_memberships,
                     discovery_source_rejections=discovery_rejections,
                     discovery_source_summary=discovery_source_summary,
-                    input_provenance=input_prov_payload,
+                    input_provenance=shadow_inputs,
                     ticker_map_rows=ticker_map_rows_arg,
                     policy_version="v2",
                     layout_version="v2",
@@ -6598,7 +6610,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--config",
         default="configs/config.production.json",
-        help="JSON file path for filter configuration.",
+        help="Scanner configuration (default: configs/config.production.json).",
     )
     parser.add_argument(
         "--max-symbols",
@@ -6644,13 +6656,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--decision-policy-version",
         choices=("v1", "v2"),
         default=None,
-        help="Opt-in StockDecision policy version ('v1' default, or 'v2').",
+        help="Override the policy selected by the configuration (production: v2).",
     )
     parser.add_argument(
         "--report-layout-version",
         choices=("v1", "v2"),
         default=None,
-        help="Opt-in Markdown report layout version ('v1' default, or 'v2').",
+        help="Override the report layout selected by the configuration (production: v2).",
     )
     parser.add_argument(
         "--enable-v2-shadow",

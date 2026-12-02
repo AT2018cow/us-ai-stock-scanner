@@ -12,8 +12,10 @@ from ai_value_scanner.decision.view_model import (
     format_metric_value,
     sanitize_relative_display,
 )
+from ai_value_scanner.reporting.review_brief import judgment, report_decision
 from ai_value_scanner.reporting.revisions import (
-    MEDIUM_FINANCIAL_RENDERER_REVISION,
+    MEDIUM_FINANCIAL_RENDERER_REVISIONS,
+    JUDGMENT_RENDERER_REVISIONS,
     GROUPED_RESEARCH_RENDERER_REVISIONS,
     REPORT_RENDERER_REVISION,
 )
@@ -523,6 +525,7 @@ def render_action_list(
     cadence: str | None = None,
     layout_version: str = "v1",
     all_decisions: Iterable[StockDecision] | None = None,
+    offline_review_link: str | None = None,
     detailed_subdir: str = "detailed",
     streaks_by_symbol: Mapping[str, int] | None = None,
     legacy_lists_paused: bool | None = None,
@@ -537,6 +540,7 @@ def render_action_list(
     if layout_version == "v2":
         return render_action_list_v2(
             decisions,
+            offline_review_link=offline_review_link,
             title=title,
             cadence=cadence,
             all_decisions=all_decisions,
@@ -552,7 +556,7 @@ def render_action_list(
         )
     if layout_version != "v1":
         raise ValueError(f"unsupported layout_version={layout_version!r}")
-    materialized = tuple(decisions)
+    materialized = tuple(report_decision(d, renderer_revision) for d in decisions)
     universe = all_decisions if all_decisions is not None else materialized
     lines = [f"# {title}", ""]
     if cadence:
@@ -606,7 +610,7 @@ def render_action_list(
         lines.extend(_next_review_lines(decision))
         lines.extend(_review_lines(decision, compact=True))
         lines.extend(_swing_lines(decision, compact=True))
-        if renderer_revision == MEDIUM_FINANCIAL_RENDERER_REVISION:
+        if renderer_revision in MEDIUM_FINANCIAL_RENDERER_REVISIONS:
             lines.extend(_medium_lines(decision, compact=True))
         lines.extend(["", "### Data & detail", ""])
         lines.extend(_data_state_lines(decision))
@@ -633,6 +637,7 @@ def render_detailed_report(
         return render_detailed_report_v2(decision, back_link=back_link, renderer_revision=renderer_revision)
     if layout_version != "v1":
         raise ValueError(f"unsupported layout_version={layout_version!r}")
+    decision = report_decision(decision, renderer_revision)
     company = f" — {decision.company_name}" if decision.company_name else ""
     lines = [f"# Detailed Report — {decision.symbol}{company}", ""]
     lines.extend(_render_decision_summary(decision, heading_level=2))
@@ -707,7 +712,7 @@ def render_detailed_report(
     lines.extend(["", "## Next Review Conditions", "", *_next_review_lines(decision)])
     lines.extend(_review_lines(decision, compact=False))
     lines.extend(_swing_lines(decision, compact=False))
-    if renderer_revision == MEDIUM_FINANCIAL_RENDERER_REVISION:
+    if renderer_revision in MEDIUM_FINANCIAL_RENDERER_REVISIONS:
         lines.extend(_medium_lines(decision, compact=False))
         lines.extend(_financial_review_lines(decision))
     lines.extend(
@@ -810,7 +815,7 @@ def _v2_counts_line(decisions: tuple[StockDecision, ...]) -> str:
 
 
 def _v2_stock_card_block(
-    card: StockCardViewModel, detailed_subdir: str, renderer_revision: str | None,
+    card: StockCardViewModel, detailed_subdir: str, renderer_revision: str | None, position: str,
 ) -> list[str]:
     anchor = card.symbol.lower()
     rel_report = f"./{detailed_subdir.strip('/')}/{card.symbol}.md"
@@ -830,14 +835,24 @@ def _v2_stock_card_block(
                 )
             else:
                 streak_label = f" [LIST {card.in_list_streak_days}d]"
-    lines = [
-        f'<a id="card-{anchor}"></a>',
-        "<details>",
+    summary = (
         f"<summary><b>#{card.rank} {card.symbol}</b>{streak_label} · "
         f"Q:<b>{card.quality_grade}</b> {card.quality_score_display} · "
         f"E:<b>{_short_entry(card.entry_state)}</b> {card.entry_score_display} "
         f"— {_plain(card.accordion_Tagline)}"
-        f"{(' · ' + card.warning_badges_inline) if card.warning_badges_inline else ''}</summary>",
+        f"{(' · ' + card.warning_badges_inline) if card.warning_badges_inline else ''}</summary>"
+    )
+    if renderer_revision in JUDGMENT_RENDERER_REVISIONS:
+        brief = judgment(card.decision, prior_action=card.decision.previous_action_state)
+        summary = (
+            f"<summary><b>{escape(card.symbol)}</b>{streak_label} · {escape(brief)}"
+            f" · {position} · 全池 #{card.rank} {escape(card.symbol)}"
+            f"{(' · ' + card.warning_badges_inline) if card.warning_badges_inline else ''}</summary>"
+        )
+    lines = [
+        f'<a id="card-{anchor}"></a>',
+        "<details>",
+        summary,
         "",
         f"- **Company**: {_plain(card.company_name)} · **Action**: `{card.action_state}`"
         f"{(' · **Pool**: ' + card.pool_display) if card.pool_display else ''}",
@@ -851,7 +866,7 @@ def _v2_stock_card_block(
     ]
     lines.extend(_review_lines(card.decision, compact=True))
     lines.extend(_swing_lines(card.decision, compact=True))
-    if renderer_revision == MEDIUM_FINANCIAL_RENDERER_REVISION:
+    if renderer_revision in MEDIUM_FINANCIAL_RENDERER_REVISIONS:
         lines.extend(_medium_lines(card.decision, compact=True))
     if card.decision.provenance.get("review_context_version"):
         previous = card.decision.previous_action_state
@@ -931,6 +946,7 @@ def render_action_list_v2(
     title: str = "Action List",
     cadence: str | None = None,
     all_decisions: Iterable[StockDecision] | None = None,
+    offline_review_link: str | None = None,
     detailed_subdir: str = "detailed",
     streaks_by_symbol: Mapping[str, int] | None = None,
     legacy_lists_paused: bool | None = None,
@@ -947,8 +963,9 @@ def render_action_list_v2(
     a compact group jump bar and action-grouped default-collapsed accordion
     cards so the entire 15-stock shortlist fits on a single mobile screen.
     """
-    primary = tuple(decisions)
-    universe = tuple(all_decisions) if all_decisions is not None else None
+    primary = tuple(report_decision(d, renderer_revision) for d in decisions)
+    universe = (tuple(report_decision(d, renderer_revision) for d in all_decisions)
+                if all_decisions is not None else None)
     grouped_research = renderer_revision in GROUPED_RESEARCH_RENDERER_REVISIONS
     snapshot = build_snapshot_view_model(
         primary,
@@ -957,9 +974,10 @@ def render_action_list_v2(
         cadence=cadence,
         streaks_by_symbol=streaks_by_symbol,
     )
+    positions = {card.symbol: i for i, card in enumerate(snapshot.primary_cards, 1)}
     cadence_display = cadence or "n/a"
     stock_jump_links = " · ".join(
-        f"[{card.rank}.{card.symbol}](#card-{card.symbol.lower()})"
+        f"[{positions[card.symbol] if renderer_revision in JUDGMENT_RENDERER_REVISIONS else card.rank}.{card.symbol}](#card-{card.symbol.lower()})"
         for card in snapshot.primary_cards
     )
     lines = [
@@ -969,6 +987,9 @@ def render_action_list_v2(
         f"- **Date**: {snapshot.decision_date} (`{cadence_display}`) "
         f"· **Shortlist**: {len(primary)} ({_v2_counts_line(primary)})",
     ]
+    if offline_review_link and renderer_revision in JUDGMENT_RENDERER_REVISIONS:
+        lines.append(f"- [跟踪日报与个人复核]({offline_review_link}) · "
+                     f"[发现新机会]({offline_review_link}&mode=discovery)")
     if grouped_research:
         groups = {card.action_state for card in snapshot.primary_cards}
         links = [
@@ -1035,7 +1056,9 @@ def render_action_list_v2(
                 ]
             )
             for card in group_cards:
-                lines.extend(_v2_stock_card_block(card, detailed_subdir, renderer_revision))
+                label = "周报" if cadence == "weekly" else "日报"
+                position = f"{label} {positions[card.symbol]}/{len(primary)}"
+                lines.extend(_v2_stock_card_block(card, detailed_subdir, renderer_revision, position))
 
     research_lines = [] if grouped_research else lines
     if grouped_research:
@@ -1241,6 +1264,7 @@ def render_detailed_report_v2(
     renderer_revision: str | None = REPORT_RENDERER_REVISION,
 ) -> str:
     """Clean, mobile-first Analyst Tear Sheet (v2) for one canonical decision."""
+    decision = report_decision(decision, renderer_revision)
     card = build_stock_card_view_model(decision)
     company = f" — {decision.company_name}" if decision.company_name else ""
     rel_back = sanitize_relative_display(back_link)
@@ -1301,7 +1325,7 @@ def render_detailed_report_v2(
             *_swing_lines(decision, compact=False),
             *(
                 _medium_lines(decision, compact=False) + _financial_review_lines(decision)
-                if renderer_revision == MEDIUM_FINANCIAL_RENDERER_REVISION else []
+                if renderer_revision in MEDIUM_FINANCIAL_RENDERER_REVISIONS else []
             ),
             '<a id="company-quality--6-pillar-scorecard"></a>',
             "## Company Quality — 6-Pillar Scorecard",

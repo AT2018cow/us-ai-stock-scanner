@@ -218,9 +218,9 @@ def _run_attempt(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Daily cron: SEC prewarm (Stage 1) + MVP scan (Stage 2)."
+        description="Production daily report: SEC prewarm and full post-close SIP scan. Run without arguments after setup."
     )
-    parser.add_argument("--config", default="configs/config.production.json")
+    parser.add_argument("--config", default="configs/config.production.json", help="Defaults to the production configuration.")
     parser.add_argument("--max-age-hours", type=float, default=4.0)
     parser.add_argument(
         "--alpaca-ttl-sec",
@@ -308,6 +308,11 @@ def main() -> None:
     receipt.update(finished_at_utc=datetime.now(timezone.utc).isoformat(), exit_code=exit_code)
     write_publication_attempt(receipt_path, receipt)
     log(f"daily cron {receipt['status']} (exit={exit_code}) receipt={receipt_path}")
+    if receipt["status"] in {"published", "reused"} and style == "production" and cfg.official_market_mode == "sip_eod":
+        reports = (root.parent if root.name == "decisions" else root) / "reports"
+        log(f"正式 SIP 交易日 {receipt.get('published_session')} · 阅读报告 {reports / 'index.html'}")
+    elif receipt["status"] == "failed" and mode == "formal":
+        log(f"正式名单未完成 · {receipt.get('reason_code')} · 查看回执 {receipt_path}")
     if args.forward_ledger is not None and mode == "formal" and cfg.official_market_mode == "sip_eod":
         from ai_value_scanner.forward.ledger import Ledger
 

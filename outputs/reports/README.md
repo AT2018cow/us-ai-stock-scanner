@@ -5,14 +5,21 @@
 ```text
 reports/
   index.html
+  review.html                    # 所有日期共享的个人复核入口
+  review-workflow.js
   history/
     YYYY-MM-DD/
       daily.html
       weekly.html
+      review-data.js             # 由正式快照导出的当期公开研究数据
       detailed/<股票代码>.html
       short_candidates.csv       # 当期报告链接到该文件时
 ```
 
 页面是经校验的正式生产 SIP 快照的离线阅读副本。复制整个 `reports/` 目录即可保留页面之间的相对链接。正式快照和来源信息在 [decisions/](../decisions/README.md)。
 
-正式生产批处理成功时自动更新最新一期。首次需要补齐已有历史阅读页时，在项目根目录运行 `python scripts/export_reading_reports.py --include-history`。省略 `--include-history` 可重新导出最新一期。异常排查和安装方式见[使用手册](../../docs/swing_trading_user_guide.md)。
+选择“跟踪日报”可看当期正式名单。“发现新机会”最多用三个稳定留存股的阅读位展示刚升级的股票，展开“正式跟踪日报全名单”可回看原名单。“全部变化”汇集两期之间可核验的变化。搜索能查询当期榜外公司。
+
+“我的研究”按交易日、证券 CIK 和已读快照摘要核对自选股提醒。股票消失或同一代码换了发行人时，从原 CIK 的条目选“停止跟踪，保留记录”。笔记存于当前浏览器，移动目录或更换设备前可单独导出 JSON。浏览器限制保存时，页面会提示在关闭前备份。[个人复核操作](../../docs/swing_trading_user_guide.md#保存个人判断与复核提醒)
+
+正式生产批处理成功时自动更新最新一期。首次需要补齐已有历史阅读页时，在项目根目录运行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。省略 `--include-history` 可重新导出最新一期。有损坏的历史归档时，导出会记录警告并继续处理有效的当期报告。缺少可比上期时，首页会显示变化待核验。[发布排查与安装](../../docs/swing_trading_user_guide.md)

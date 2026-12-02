@@ -219,14 +219,17 @@ def _run_scan(
     review_watchlist: Path | None = None,
     enable_swing: bool = False,
     enable_medium: bool = False,
+    policy_version: str = "v2",
+    enable_v2_shadow: bool = False,
     frame_loader=_load_frame,
 ):
     frame, features = frame_loader()
     config = ScanConfig(
         output_dir=str(root / "outputs"),
         strategy_style="production",
-        decision_policy_version="v2",
+        decision_policy_version=policy_version,
         report_layout_version="v2",
+        enable_v2_shadow=enable_v2_shadow,
         enable_short_research=enable_short,
         official_market_mode="sip_eod",
         use_adjusted_quality_metrics=True,
@@ -889,6 +892,11 @@ class ScanEntryShortResearchTests(unittest.TestCase):
                         self.assertEqual(list(csv.DictReader(handle)), [], name)
             manifest = _manifest(Path(status.decision_snapshot_root))
             self.assertTrue(manifest["daily_symbols"])
+            link = manifest["input_provenance"]["offline_review_link"]
+            archive_root = Path(status.decision_snapshot_root)
+            self.assertIn(link + "&mode=discovery", (archive_root / "action_list.md").read_text())
+            self.assertTrue((archive_root / link.split("?")[0]).is_file())
+            self.assertEqual(manifest["input_provenance"]["decision_attention_cap"], 15)
             archive = json.loads(
                 (Path(status.decision_snapshot_root) / "short_research.json").read_text()
             )
@@ -899,6 +907,20 @@ class ScanEntryShortResearchTests(unittest.TestCase):
                 [row["symbol"] for row in archive["selected"]],
                 [row.symbol for row in offline.selected],
             )
+
+    def test_shadow_does_not_link_to_the_production_review_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            status = _run_scan(Path(tmp), enable_short=False, policy_version="v1", enable_v2_shadow=True)
+            self.assertEqual(status.shadow_status, "written")
+            official = Path(status.decision_snapshot_root)
+            shadow = official.with_name("production_shadow_v2")
+            self.assertEqual(_manifest(official)["decision_policy_version"], "v1")
+            self.assertEqual(_manifest(shadow)["decision_policy_version"], "v2")
+            self.assertIn("offline_review_link", _manifest(official)["input_provenance"])
+            self.assertNotIn("offline_review_link", _manifest(shadow)["input_provenance"])
+            for name in ("action_list.md", "weekly_review.md"):
+                self.assertIn("review.html?day=", (official / name).read_text(encoding="utf-8"))
+                self.assertNotIn("review.html?day=", (shadow / name).read_text(encoding="utf-8"))
 
     def test_same_day_compatibility_report_uses_the_archive(self) -> None:
         for initially_unavailable in (True, False):

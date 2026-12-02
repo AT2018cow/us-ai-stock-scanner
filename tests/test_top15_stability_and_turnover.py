@@ -15,6 +15,7 @@ import json
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from ai_value_scanner.decision.attention import (
@@ -208,8 +209,10 @@ class TestCardStreakRendering(unittest.TestCase):
             symbol="AAA",
             previous=ActionState.PRIORITY_REVIEW,
         )
-        text = render_action_list_v2([decision])
+        verified = replace(decision, provenance={"cik": "1", "previous_action_cik": "0000000001"})
+        text = render_action_list_v2([verified])
         self.assertIn("[LIST 2d]", text)
+        self.assertNotIn("[LIST 2d]", render_action_list_v2([decision]))
 
     def test_no_label_without_history(self) -> None:
         text = render_action_list_v2([_decision(symbol="AAA")])

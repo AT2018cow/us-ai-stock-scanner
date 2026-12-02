@@ -26,6 +26,7 @@ from .entry import (
     build_entry_quality_v2,
 )
 from ..fundamentals.provenance import fingerprint_scoring_inputs
+from .review import issuer_cik
 from .review_context import build_review_context
 from .model import (
     DECISION_SCHEMA_VERSION,
@@ -394,6 +395,13 @@ def build_stock_decisions(
             value = row.get(key)
             if isinstance(value, bool):
                 provenance[key] = value
+        cik = issuer_cik(provenance.get("cik"))
+        provenance.pop("previous_action_cik", None)
+        if (
+            previous and previous.symbol == symbol and previous.decision_date < decision_day
+            and cik and cik == issuer_cik(previous.provenance.get("cik"))
+        ):
+            provenance["previous_action_cik"] = cik
         etf_count = _number(row.get("watchlist_etf_count"))
         official_close = _number((official_closes or {}).get(symbol))
         if (
@@ -499,6 +507,7 @@ def select_daily_attention(
     *,
     cap: int = DEFAULT_ATTENTION_CAP,
     previous_daily_symbols: Iterable[str] | None = None,
+    reasons: dict[str, str] | None = None,
 ) -> tuple[StockDecision, ...]:
     """Daily list: S2 confirm_1_2_safe when prior-list context is supplied.
 
@@ -510,30 +519,32 @@ def select_daily_attention(
     ordered = sorted(tuple(decisions), key=lambda d: (d.priority, d.symbol))
     resolved_cap = max(1, int(cap))
 
-    if previous_daily_symbols is None:
+    prior_symbols = previous_daily_symbols if previous_daily_symbols is not None else ()
+    incumbents = {str(s).strip().upper() for s in prior_symbols if str(s).strip()}
+    if reasons is not None:
+        reasons.update((d.symbol, "conditions_not_met") for d in ordered)
+    if not incumbents:
         has_history = any(d.previous_action_state is not None for d in ordered)
-        if not has_history:
-            return select_weekly_attention(ordered, cap=cap)
+        if previous_daily_symbols is not None or not has_history:
+            fallback = select_weekly_attention(ordered, cap=cap)
+            if reasons is not None:
+                eligible = select_weekly_attention(ordered, cap=len(ordered))
+                reasons.update((d.symbol, "outside_capacity") for d in eligible)
+                reasons.update((d.symbol, "weekly_fallback") for d in fallback)
+            return fallback
         selected = [
             decision
             for decision in ordered
             if decision.action_state is ActionState.PRIORITY_REVIEW
             or decision.state_change_reason is not None
         ]
+        if reasons is not None:
+            reasons.update((d.symbol, "outside_capacity") for d in selected[resolved_cap:])
+            reasons.update((d.symbol, "priority_or_change") for d in selected[:resolved_cap])
         return tuple(selected[:resolved_cap])
-
-    incumbents = {
-        str(symbol).strip().upper()
-        for symbol in previous_daily_symbols
-        if str(symbol).strip()
-    }
-    if not incumbents:
-        return select_weekly_attention(ordered, cap=cap)
 
     keep: list[StockDecision] = []
     for decision in ordered:
-        if len(keep) >= resolved_cap:
-            break
         if decision.symbol not in incumbents:
             continue
         if (
@@ -548,8 +559,17 @@ def select_daily_attention(
         if decision.symbol not in incumbents
         and decision.action_state is ActionState.PRIORITY_REVIEW
     ]
-    slots = max(0, resolved_cap - len(keep))
-    selected = keep + candidates[:slots]
+    selected = (keep + candidates)[:resolved_cap]
+    if reasons is not None:
+        reasons.update((d.symbol, "outside_capacity") for d in keep + candidates)
+        for decision in selected:
+            if decision.symbol not in incumbents:
+                reason = "new_priority_slot"
+            elif decision.action_state is ActionState.PRIORITY_REVIEW:
+                reason = "retained_priority"
+            else:
+                reason = "grace"
+            reasons[decision.symbol] = reason
     return tuple(
         sorted(
             selected,

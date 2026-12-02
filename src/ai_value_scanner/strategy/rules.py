@@ -12,6 +12,7 @@ from ai_value_scanner.config import (
     resolve_channel_profile,
 )
 
+DEFAULT_MOMENTUM_MIN_RETURN_20D = 0.05
 
 def percentile_floor_mask(series: pd.Series, q: float) -> pd.Series:
     s = pd.to_numeric(series, errors="coerce")
@@ -878,7 +879,7 @@ def build_momentum_steps(
         "adjusted_net_income_yoy" if config.use_adjusted_quality_metrics else "net_income_yoy"
     )
     ebit_col = "adjusted_ebit" if config.use_adjusted_quality_metrics else "ebit"
-    momentum_min_return_20d = channel_profile.get("momentum_min_return_20d", 0.05)
+    momentum_min_return_20d = channel_profile.get("momentum_min_return_20d", DEFAULT_MOMENTUM_MIN_RETURN_20D)
     momentum_min_price_to_sma200 = channel_profile.get("momentum_min_price_to_sma200", 1.05)
     momentum_max_drawdown_from_52w_high = channel_profile.get(
         "momentum_max_drawdown_from_52w_high", 0.25
