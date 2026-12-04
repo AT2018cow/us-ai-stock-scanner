@@ -22,7 +22,7 @@
 
 ### 在聊天窗口里阅读单个 HTML 文件
 
-可单独发送 `history/<交易日>/daily.html`、`weekly.html` 或 `detailed/<股票代码>.html`。报告会跟随系统深浅色偏好。展开股票卡片或详报后，在报告内部向下滚动即可。支持 JavaScript 的查看器可用 **Quick Jump** 和 **↑ Top** 跳转。关闭 JavaScript 时仍可滚动和展开。下行研究附带 CSV 时，可在页面里展开查看。
+可单独发送 `history/<交易日>/daily.html`、`weekly.html` 或 `detailed/<股票代码>.html`。报告和复核页默认使用深色，即使查看器报告浅色系统偏好。展开股票卡片或详报后，在报告内部向下滚动即可。支持 JavaScript 的查看器可用 **Quick Jump** 和 **↑ Top** 跳转。关闭 JavaScript 时仍可滚动和展开。下行研究附带 CSV 时，可在页面里展开查看。
 
 要使用**跟踪与个人复核**或**发现新机会**，请在浏览器打开完整 `reports/` 目录的 `index.html`。该流程使用同目录的脚本与各期研究数据。
 

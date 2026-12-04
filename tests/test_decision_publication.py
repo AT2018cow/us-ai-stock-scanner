@@ -231,6 +231,11 @@ class PublicationTests(unittest.TestCase):
         self.assertIn('"detailSymbols":["AAA"]', (folder / "review-data.js").read_text())
         for path in index.parent.rglob("*.html"):
             doc = BeautifulSoup(path.read_text(), "html.parser")
+            with self.subTest(page=path):
+                self.assertEqual(doc.html.get("data-theme"), "dark")
+                self.assertIn('html[data-theme="dark"]', doc.style.string)
+                self.assertIn('html[data-theme="light"]', doc.style.string)
+                self.assertNotRegex(doc.style.string, r":root\s*\{\s*color-scheme\s*:\s*light")
             for a in doc.select("a[href]"):
                 ref = urlsplit(a["href"])
                 if ref.scheme:

@@ -34,7 +34,7 @@ _DARK_COLORS = """color-scheme:dark;--page:#141a1e;--text:#e1ebea;--panel:#1c252
 --border:#3b4b4e;--link:#9ce6d7;--accent:#84d6be;--callout:#203531;
 --callout-link:#a9e4d4;--callout-link-text:#132c26"""
 _STYLE = """
-:root{color-scheme:light;--page:#fafbf9;--text:#21313d;--panel:#fff;--border:#bdc9c7;
+html:not([data-theme]),html[data-theme="light"]{color-scheme:light;--page:#fafbf9;--text:#21313d;--panel:#fff;--border:#bdc9c7;
 --link:#075955;--accent:#24685b;--callout:#edf4ee;--callout-link:#215a50;--callout-link-text:#fff}
 *{box-sizing:border-box}html{background:var(--page);color:var(--text)}
 body{margin:0 auto;padding:1.25rem;max-width:72rem;font:1rem/1.65 "Source Sans 3","Noto Sans CJK SC",system-ui,sans-serif}
@@ -95,7 +95,7 @@ def _page(title: str, body: str, *, report_context: str = "") -> str:
         body_class = ""
         content = f"<main>{body}</main>"
     return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)}</title><style>{_STYLE}</style></head><body{body_class}>{content}</body></html>
 """
 
