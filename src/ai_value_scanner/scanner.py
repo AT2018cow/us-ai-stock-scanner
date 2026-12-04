@@ -1532,9 +1532,14 @@ class SecClient:
                 except Exception:
                     pass
         if not need_fetch:
-            if self.monitor:
-                self.monitor.record_cache("sec", hit=True)
-            return json.loads(cache_path.read_text())
+            cached_facts = json.loads(cache_path.read_text())
+            # Older metadata may say covered solely because the accession
+            # appeared on a non-core fact. Recheck that claim during prewarm.
+            if (not self.strict_cache_writes or not latest_accn
+                    or latest_accn in relevant_fundamental_fact_accessions(cached_facts)):
+                if self.monitor:
+                    self.monitor.record_cache("sec", hit=True)
+                return cached_facts
         if self.monitor:
             self.monitor.record_cache("sec", hit=False)
         url = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
@@ -1547,11 +1552,15 @@ class SecClient:
         # Record which accession the freshly downloaded facts actually cover
         # (or mark pending when the API lags behind submissions).
         if latest_accn:
-            try:
-                payload_text = resp.text if isinstance(resp.text, str) else json.dumps(payload)
-            except Exception:
-                payload_text = json.dumps(payload)
-            if latest_accn in payload_text:
+            if self.strict_cache_writes:
+                covers_accession = latest_accn in relevant_fundamental_fact_accessions(payload)
+            else:
+                try:
+                    payload_text = resp.text if isinstance(resp.text, str) else json.dumps(payload)
+                except Exception:
+                    payload_text = json.dumps(payload)
+                covers_accession = latest_accn in payload_text
+            if covers_accession:
                 new_meta = {"covered_accession": latest_accn, "pending_accession": None}
             else:
                 new_meta = {"covered_accession": None, "pending_accession": latest_accn}
@@ -3550,6 +3559,7 @@ def load_valid_parsed_fundamental_cache(
                     and meta.get("latest_filing") == latest_filing
                     and meta.get("latest_accession") == latest_accession
                     and coverage_ok
+                    and (max_age_sec is None or cached.get("fundamental_facts_cover_latest_periodic") is not False)
                     and identity_payload_ready(
                         cached,
                         current_map_sha=current_map_sha,
@@ -3628,7 +3638,7 @@ def load_one_fundamental(
         if force_refresh_parsed and (
             fallback_status == "identity_missing"
             or (fallback_status == "fetch_failed" and fallback.error != "filing_not_found")
-            or (fallback_status == "xbrl_unavailable" and fallback.error)
+            or (fallback_status in {"xbrl_unavailable", "facts_unavailable"} and fallback.error)
         ):
             raise SecFilingFallbackError(fallback_status)
         if fallback.used:

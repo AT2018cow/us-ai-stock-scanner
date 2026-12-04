@@ -13,10 +13,10 @@ reports/
       weekly.html
       review-data.js             # 由正式快照导出的当期公开研究数据
       detailed/<股票代码>.html
-      short_candidates.csv       # 当期报告链接到该文件时
+      short_candidates.csv       # 当期下行研究有归档 CSV 时
 ```
 
-页面是经校验的正式生产 SIP 快照的离线阅读副本。复制整个 `reports/` 目录即可保留页面之间的相对链接。正式快照和来源信息在 [decisions/](../decisions/README.md)。
+页面是经校验的正式生产 SIP 快照的离线阅读副本。日报、周报和个股详报可单文件分享，日报和周报内嵌可展开的详报。若要使用历史首页和个人复核，请复制整个 `reports/` 目录。正式快照和来源信息在 [decisions/](../decisions/README.md)。
 
 选择“跟踪日报”可看当期正式名单。“发现新机会”最多用三个稳定留存股的阅读位展示刚升级的股票，展开“正式跟踪日报全名单”可回看原名单。“全部变化”汇集两期之间可核验的变化。搜索能查询当期榜外公司。
 

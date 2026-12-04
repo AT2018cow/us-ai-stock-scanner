@@ -21,7 +21,7 @@ from ai_value_scanner.scanner import (
     ScanConfig, load_one_fundamental,
     _submissions_latest_relevant_filing,
 )
-from refresh_sec_cache import record_pending_streaks, _pending_accession
+from refresh_sec_cache import record_pending_streaks, refresh_symbols, _pending_accession
 
 
 class PeriodicGateParityTests(unittest.TestCase):
@@ -129,6 +129,55 @@ class PendingDateTests(unittest.TestCase):
 
 
 class ColdWriteHitTests(unittest.TestCase):
+    def test_prewarm_rejects_legacy_accession_hit_with_only_noncore_facts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cik, accession = "0000320193", "PERIODIC-1"
+            configs = ScanConfig(cache_dir=td, sec_cache_ttl_submissions_sec=21600)
+            subs = {"cik": cik, "tickers": ["AAPL"], "filings": {"recent": {
+                "form": ["10-Q"], "filingDate": ["2026-07-30"], "accessionNumber": [accession],
+            }}}
+            fact = {"units": {"USD": [{
+                "form": "10-Q", "filed": "2026-07-30", "accn": accession,
+                "start": "2026-04-01", "end": "2026-06-30", "val": 1000,
+            }]}}
+            noncore = {"cik": cik, "facts": {"us-gaap": {"AccountsPayableCurrent": fact}}}
+            core = {"cik": cik, "facts": {"us-gaap": {"Revenues": fact}}}
+            (root / f"submissions_{cik}.json").write_text(json.dumps(subs))
+            (root / f"facts_{cik}.json").write_text(json.dumps(noncore))
+            (root / f"facts_meta_{cik}.json").write_text(json.dumps({"covered_accession": accession}))
+            session = MagicMock()
+
+            def client(strict=False):
+                return SecClient(session, "test", 3, root, RequestRateLimiter(500),
+                                 submissions_ttl_sec=14400, strict_cache_writes=strict)
+
+            def response(payload):
+                return SimpleNamespace(status_code=200, json=lambda: payload, raise_for_status=lambda: None)
+
+            with patch.object(SecClient, "ticker_map_snapshot", return_value={"sha256": "stable-map"}), \
+                 patch("ai_value_scanner.scanner.fetch_usd_10q_companyfacts_patch",
+                       return_value=SimpleNamespace(status="facts_unavailable", used=False, error=None)):
+                old = load_one_fundamental(client(), "AAPL", cik, configs)
+                self.assertIs(old["fundamental_facts_cover_latest_periodic"], False)
+                session.get.assert_not_called()
+                session.get.side_effect = [response(noncore), response(core)]
+                sec = client(strict=True)
+
+                def run_prewarm():
+                    return refresh_symbols(["AAPL"], {"AAPL": cik}, sec, configs, max_age_sec=14400)
+
+                gap = run_prewarm()
+                self.assertEqual((gap["refreshed"], gap["skipped_valid"], gap["incomplete"], gap["failed"]),
+                                 (0, 0, 1, 0))
+                self.assertEqual(gap["pending_ciks"][cik]["accession"], accession)
+                self.assertEqual(gap["issues"][0]["reason_code"], "latest_periodic_filing_not_covered")
+
+                refreshed = run_prewarm()
+                self.assertEqual((refreshed["refreshed"], refreshed["incomplete"], refreshed["failed"]), (1, 0, 0))
+                self.assertEqual(run_prewarm()["skipped_valid"], 1)
+                self.assertEqual(session.get.call_count, 2)
+
     def test_actual_parser_cold_write_then_same_policy_cache_hit(self):
         """The first load writes; the second must not call SEC raw readers."""
         with tempfile.TemporaryDirectory() as td:
@@ -198,12 +247,13 @@ class ColdWriteHitTests(unittest.TestCase):
             self.assertEqual(parsed.read_bytes(), old_bytes)
             self.assertEqual(list(root.glob("*.tmp")), [])
 
-            with patch(
-                "ai_value_scanner.scanner.fetch_usd_10q_companyfacts_patch",
-                return_value=SimpleNamespace(status="xbrl_unavailable", used=False, error="timeout"),
-            ):
-                with self.assertRaisesRegex(SecFilingFallbackError, "xbrl_unavailable"):
-                    load_one_fundamental(sec, "AAPL", cik, cfg, force_refresh_parsed=True)
+            for status in ("xbrl_unavailable", "facts_unavailable"):
+                with self.subTest(status=status), patch(
+                    "ai_value_scanner.scanner.fetch_usd_10q_companyfacts_patch",
+                    return_value=SimpleNamespace(status=status, used=False, error="exception"),
+                ):
+                    with self.assertRaisesRegex(SecFilingFallbackError, status):
+                        load_one_fundamental(sec, "AAPL", cik, cfg, force_refresh_parsed=True)
             self.assertEqual(parsed.read_bytes(), old_bytes)
 
 

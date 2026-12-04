@@ -139,7 +139,7 @@ python scripts/run_daily_cron.py
   并写入 `decision_samples/`。周末/非交易日重跑会
   保留已存在的同日期不可变快照。
 
-运行成功后打开 `outputs/reports/index.html`，首页标明最近导出的正式收盘交易日。个股详报可从日报和周报的 **Full Report →** 进入。若首页日期落后于预期，维护者可用下面的命令检查正式 SIP 名单及回执，默认为 `production`。
+运行成功后打开 `outputs/reports/index.html`，首页标明最近导出的正式收盘交易日。日报和周报可作为单个 HTML 文件分享，在卡片内展开 **Full Report · 股票代码** 阅读详报。若首页日期落后于预期，维护者可用下面的命令检查正式 SIP 名单及回执，默认为 `production`。
 
 ```bash
 python scripts/decision_status.py
@@ -150,7 +150,7 @@ python scripts/decision_status.py --json
 
 定时任务在 `outputs/decisions/publication_attempts/<style>/<mode>/` 保存逐次 JSON 回执，包括预热结果、正式发布结果、开始和结束时间、策略版本、名单身份与 manifest 校验值。正式模式缺少 Alpaca 凭证时会记录失败并返回非零。新 SIP 快照在暂存目录校验通过后才取得正式路径，随后更新指针。回执分别记录 QQQ 缺少完整交易日、快照校验失败和指针写入失败。同日重跑沿用首次指针发布时间，旧指针没有记录时显示未知。读端验证报告与详情页的完整性及 SIP 来源。
 
-预热回执分别统计可用缓存、财务证据不足（`incomplete`）、未映射证券（`unmapped`）及执行失败（`failed`），并在 `prewarm_issues` 记录受影响证券及原因。财务证据不足和未映射证券允许当期正式报告在发布或复用成功时退出 `0`。如果执行失败仅来自个股补充财报的 `xbrl_unavailable` 异常，当期正式 SIP 报告通过发布校验后也退出 `0`，回执保留失败明细并标记 `prewarm_status=degraded`。主 SEC 抓取、写入、其他回退异常及无法解释的缓存校验失败仍返回非零。熔断和映射冲突会阻断扫描。单独预热仍对执行异常返回非零。
+预热回执分别统计可用缓存、财务证据不足（`incomplete`）、未映射证券（`unmapped`）及执行失败（`failed`），并在 `prewarm_issues` 记录受影响证券及原因。最新定期申报仅出现在非核心科目时，预热计为 `incomplete` 并在下一轮重新检查。财务证据不足和未映射证券允许当期正式报告在发布或复用成功时退出 `0`。如果执行失败仅来自个股补充财报的 `xbrl_unavailable` 异常，当期正式 SIP 报告通过发布校验后也退出 `0`，回执保留失败明细并标记 `prewarm_status=degraded`。主 SEC 抓取、写入、XBRL 事实转换异常、其他回退异常及无法解释的缓存校验失败仍返回非零。熔断和映射冲突会阻断扫描。单独预热仍对执行异常返回非零。
 
 `scripts/refresh_sec_cache.py` 是纯 SEC 缓存预热脚本（只刷新
 `cache/` 解析缓存，从不触发扫描、不写报告），适合手工单独预热：

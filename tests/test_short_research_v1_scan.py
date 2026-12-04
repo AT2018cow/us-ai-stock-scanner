@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pandas as pd
+from bs4 import BeautifulSoup
 
 from ai_value_scanner import scanner as sc
 from ai_value_scanner.decision.model import stock_decisions_from_jsonl
@@ -597,7 +598,11 @@ class ScanEntrySwingIntegrationTests(unittest.TestCase):
             self.assertIn(DATE, (reader / "index.html").read_text())
             html = (reader / "history" / DATE / "daily.html").read_text()
             self.assertIn("20–60 session context", html)
-            self.assertIn('href="detailed/TESTA.html"', html)
+            reading_page = BeautifulSoup(html, "html.parser")
+            detail = reading_page.select_one("details.inline-report")
+            self.assertEqual(detail.summary.get_text(), "Full Report · TESTA")
+            self.assertIn("20–60 session context", detail.get_text(" "))
+            self.assertTrue((reader / "history" / DATE / "detailed" / "TESTA.html").is_file())
             report = (root / "action_list.md").read_text(encoding="utf-8")
             self.assertIn("Breakout** · Confirmed", report)
             self.assertIn("20–60 session context", report)
@@ -771,7 +776,10 @@ class ScanEntryShortResearchTests(unittest.TestCase):
             self.assertIn("<strong>Topic Screens</strong> · Paused", on_report)
             self.assertIn("short_candidates.csv", on_report)
             reading_day = root / "on" / "reports" / "history" / DATE
-            self.assertIn('href="short_candidates.csv"', (reading_day / "daily.html").read_text())
+            reading_page = BeautifulSoup((reading_day / "daily.html").read_text(), "html.parser")
+            self.assertFalse(reading_page.select('a[href$="short_candidates.csv"]'))
+            attachment = reading_page.select_one("details.inline-csv pre")
+            self.assertEqual(attachment.get_text(), (on_root / "short_candidates.csv").read_bytes().decode("utf-8"))
             self.assertEqual((reading_day / "short_candidates.csv").read_bytes(),
                              (on_root / "short_candidates.csv").read_bytes())
 

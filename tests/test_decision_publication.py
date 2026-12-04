@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,7 @@ from bs4 import BeautifulSoup
 from ai_value_scanner.decision import build_stock_decisions
 from ai_value_scanner.market_data import official_eod_window, sip_publication_window
 from ai_value_scanner.reporting.publication import latest_list_status, write_publication_attempt
-from ai_value_scanner.reporting.reader import export_reading_reports
+from ai_value_scanner.reporting.reader import _body, export_reading_reports
 from ai_value_scanner.reporting.snapshot import load_snapshot_decisions, write_decision_snapshot
 from ai_value_scanner.scanner import write_latest_decision_pointer
 from ai_value_scanner.validation.decision_snapshot import validate_snapshot
@@ -192,6 +193,7 @@ class PublicationTests(unittest.TestCase):
         self._snapshot("2026-11-19")
         current = self._snapshot("2026-11-20")
         digest = current.decisions_jsonl.read_bytes()
+        markdown = {path: path.read_bytes() for path in current.root.rglob("*.md")}
         self._publish("2026-11-20")
         export_reading_reports(self.root)
         self.assertNotIn("history/2026-11-19/daily.html", index.read_text())
@@ -201,10 +203,32 @@ class PublicationTests(unittest.TestCase):
         self.assertIn("history/2026-11-19/daily.html", home)
         self.assertNotIn("2026-11-17", home)
         self.assertEqual(current.decisions_jsonl.read_bytes(), digest)
+        self.assertTrue(markdown)
+        for path, source in markdown.items():
+            self.assertEqual(path.read_bytes(), source)
         folder = index.parent / "history" / "2026-11-20"
-        for page in ("daily.html", "weekly.html"):
+        for page in ("daily.html", "weekly.html", "detailed/AAA.html"):
             report = BeautifulSoup((folder / page).read_text(), "html.parser")
-            self.assertTrue(report.find("a", href="detailed/AAA.html"))
+            self.assertIsNotNone(report.select_one("main#report-scroll"))
+            self.assertFalse(report.select('a[href^="#"], script[src], link[href]'))
+            self.assertTrue(all(urlsplit(a["href"]).scheme in {"http", "https"} for a in report.select("a[href]")))
+            style = report.style.string
+            self.assertIn("overflow:auto", style)
+            self.assertIn("@media (prefers-color-scheme: dark)", style)
+            self.assertIn('html[data-theme="dark"]', style)
+            ids = [tag["id"] for tag in report.select("[id]")]
+            self.assertEqual(len(ids), len(set(ids)))
+            controls = report.select('button[type="button"][data-jump][hidden]')
+            self.assertTrue(controls)
+            self.assertTrue(all(control["data-jump"] in ids for control in controls))
+            if page in {"daily.html", "weekly.html"}:
+                inline = report.select_one("details.inline-report")
+                self.assertEqual(inline.summary.get_text(), "Full Report · AAA")
+                self.assertIn("Detailed Report", inline.h1.get_text())
+                self.assertIsNotNone(inline.select_one("table"))
+                self.assertFalse(inline.has_attr("open"))
+        self.assertIn("review.html?day=2026-11-20", home)
+        self.assertIn('"detailSymbols":["AAA"]', (folder / "review-data.js").read_text())
         for path in index.parent.rglob("*.html"):
             doc = BeautifulSoup(path.read_text(), "html.parser")
             for a in doc.select("a[href]"):
@@ -217,6 +241,39 @@ class PublicationTests(unittest.TestCase):
                         self.assertIsNotNone(doc.find(id=ref.fragment))
         export_reading_reports(self.root)
         self.assertEqual(index.read_text(), home)
+
+    def test_inline_details_keep_jump_targets_local_and_sanitize_source_markup(self):
+        report = _body(
+            '[One](./detailed/AAA.md)\n\n- [Two](detailed/AAA.md)\n\n'
+            '<a href="../index.html">Old nav</a> · <a href="javascript:alert(1)">Unsafe</a>',
+            load_detail=lambda path: (
+                '<a id="top" onclick="alert(1)"></a>\n\n[Back to top](#top)\n\n'
+                '<script>alert(1)</script>\n\n[SEC](https://www.sec.gov/)'
+            ) if path == "detailed/AAA.md" else None,
+        )
+        self.assertFalse(report.select("p details, script, [onclick]"))
+        inline = report.select("details.inline-report")
+        self.assertEqual(len(inline), 2)
+        for i, detail in enumerate(inline, 1):
+            self.assertEqual(detail.button["data-jump"], f"full-{i}-top")
+            self.assertIsNotNone(detail.find(id=f"full-{i}-top"))
+        self.assertEqual([a["href"] for a in report.select("a[href]")], ["https://www.sec.gov/"] * 2)
+
+    def test_standalone_report_keeps_followed_stock_labels_and_csv_context(self):
+        report = _body(
+            '- [AAA](./detailed/AAA.md) · HOLD_MONITOR\n'
+            '- **BBB** · [Excluded](./universe_exclusions.jsonl) · `below_price`\n\n'
+            'Evidence note. [CSV](./short_candidates.csv) · Keep this context.',
+            load_detail=lambda path: '# Detailed Report — AAA' if path == 'detailed/AAA.md' else None,
+            short_csv='symbol\nAAA\n',
+        )
+        followed, excluded = report.select("li")
+        self.assertTrue(followed.get_text(" ", strip=True).startswith("AAA · HOLD_MONITOR"))
+        self.assertIn("Excluded", excluded.get_text(" "))
+        self.assertEqual(report.select_one("details.inline-report summary").get_text(), "Full Report · AAA")
+        self.assertIn("Evidence note.", report.p.get_text())
+        self.assertIn("Keep this context.", report.p.get_text())
+        self.assertFalse(report.select("a[href]"))
 
     def test_failed_reading_export_keeps_last_complete_homepage(self):
         self._snapshot("2026-11-19")
@@ -235,6 +292,41 @@ class PublicationTests(unittest.TestCase):
         source.write_bytes(original)
         export_reading_reports(self.root)
         self.assertIn("最近发布 · 2026-11-20", index.read_text())
+
+    def test_failed_export_preserves_same_session_site_and_leaves_no_new_history(self):
+        self._snapshot("2026-11-20")
+        self._publish("2026-11-20")
+        index = export_reading_reports(self.root)
+        reports = index.parent
+
+        def files_by_path():
+            return {p.relative_to(reports): p.read_bytes() for p in reports.rglob("*") if p.is_file()}
+
+        original = files_by_path()
+        self._snapshot("2026-11-19")
+        with patch("ai_value_scanner.reporting.reader._stage_index", side_effect=OSError("render failed")):
+            with self.assertRaisesRegex(OSError, "render failed"):
+                export_reading_reports(self.root, include_history=True)
+        self.assertEqual(files_by_path(), original)
+
+        replace = os.replace
+
+        def fail_home_install(source, target):
+            if target == index:
+                self.assertIn('"previousDay":"2026-11-19"', self._research_data(index))
+                raise OSError("index install failed")
+            replace(source, target)
+
+        with patch("ai_value_scanner.reporting.reader.os.replace", side_effect=fail_home_install):
+            with self.assertRaisesRegex(OSError, "index install failed"):
+                export_reading_reports(self.root, include_history=True)
+        self.assertEqual(files_by_path(), original)
+        self.assertFalse((reports / "history" / "2026-11-19").exists())
+        self.assertFalse(list(reports.glob(".reading-backup-*")))
+
+        export_reading_reports(self.root, include_history=True)
+        self.assertIn('"previousDay":"2026-11-19"', self._research_data(index))
+        self.assertIn("上期 2026-11-19", index.read_text())
 
     def test_malformed_prior_keeps_current_report_available(self):
         prior = self._snapshot("2026-11-19")

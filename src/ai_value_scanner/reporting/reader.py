@@ -12,10 +12,11 @@ from math import isfinite
 import os
 from pathlib import Path
 import re
-from tempfile import TemporaryDirectory
-from urllib.parse import quote
+import shutil
+from tempfile import TemporaryDirectory, mkdtemp
+from typing import Callable
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, NavigableString, Tag
 from markdown_it import MarkdownIt
 
 from ..decision.model import ActionState, stock_decisions_from_jsonl
@@ -29,30 +30,92 @@ _TAGS = set("p h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tr th td b strong em
 _MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable("table")
 _DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _LOG = logging.getLogger(__name__)
+_DARK_COLORS = """color-scheme:dark;--page:#141a1e;--text:#e1ebea;--panel:#1c2529;
+--border:#3b4b4e;--link:#9ce6d7;--accent:#84d6be;--callout:#203531;
+--callout-link:#a9e4d4;--callout-link-text:#132c26"""
 _STYLE = """
-*{box-sizing:border-box}body{margin:0 auto;padding:1.25rem;max-width:72rem;color:#21313d;
-background:#fafbf9;font:1rem/1.65 "Source Sans 3","Noto Sans CJK SC",system-ui,sans-serif}nav{display:flex;gap:1.3rem;
-flex-wrap:wrap;border-bottom:1px solid #bdc9c7;padding:.5rem 0}a{color:#075955}
-h1,h2,h3{line-height:1.3}h2{margin-top:2rem}details{background:white;padding:.65rem 1rem;
-border:1px solid #d5ddda;margin:.55rem 0}summary{cursor:pointer}
+:root{color-scheme:light;--page:#fafbf9;--text:#21313d;--panel:#fff;--border:#bdc9c7;
+--link:#075955;--accent:#24685b;--callout:#edf4ee;--callout-link:#215a50;--callout-link-text:#fff}
+*{box-sizing:border-box}html{background:var(--page);color:var(--text)}
+body{margin:0 auto;padding:1.25rem;max-width:72rem;font:1rem/1.65 "Source Sans 3","Noto Sans CJK SC",system-ui,sans-serif}
+body.portable-report{padding:0;max-width:none;overflow:hidden}
+.report-scroll{height:100vh;height:100dvh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+.report-content{max-width:72rem;margin-inline:auto;padding:clamp(.75rem,3vw,1.25rem)}
+.report-anchor{display:block;scroll-margin-block-start:.5rem}
+nav{display:flex;gap:.75rem;flex-wrap:wrap;border-bottom:1px solid var(--border);padding:.5rem 0}
+a{color:var(--link)}
+h1,h2,h3{line-height:1.3;overflow-wrap:anywhere}h2{margin-top:2rem}
+details{background:var(--panel);padding:.65rem clamp(.5rem,2vw,1rem);
+border:1px solid var(--border);margin:.55rem 0}summary{cursor:pointer}
+.inline-report>summary,.inline-csv>summary{color:var(--link);font-weight:600}
+.inline-report h1{font-size:1.35rem}.inline-report h2{font-size:1.15rem}
+button[data-jump]{font:inherit;color:var(--link);background:var(--panel);border:1px solid var(--border);
+border-radius:.3rem;padding:.05rem .4rem;margin:.12rem 0;cursor:pointer;text-align:left;max-width:100%}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 table{display:block;overflow:auto;border-collapse:collapse}th,td{padding:.3rem .65rem;
-border:1px solid #c8d3d0;text-align:left}code{overflow-wrap:anywhere}li{margin:.24rem 0}
-.latest{padding:1.2rem 1.5rem;background:#edf4ee;border-left:4px solid #24685b}
+border:1px solid var(--border);text-align:left}th{background:var(--callout)}
+pre{overflow:auto}code{overflow-wrap:anywhere}li{margin:.24rem 0}
+.latest{padding:1.2rem 1.5rem;background:var(--callout);border-left:4px solid var(--accent)}
 .latest h2{margin:0}.latest a{display:inline-block;padding:.45rem 1rem;margin:.1rem .4rem .1rem 0;
-background:#215a50;color:white;border-radius:.3rem}.archive{padding-left:1.25rem}
+background:var(--callout-link);color:var(--callout-link-text);border-radius:.3rem}.archive{padding-left:1.25rem}
+""" + f"""
+@media (prefers-color-scheme: dark) {{html:not([data-theme="light"]){{{_DARK_COLORS}}}}}
+html[data-theme="dark"]{{{_DARK_COLORS}}}
+"""
+_JUMPS = """
+(() => {
+    const report = document.getElementById('report-scroll');
+    report.addEventListener('click', event => {
+        const button = event.target.closest('button[data-jump]');
+        if (!button) return;
+        const target = document.getElementById(button.dataset.jump);
+        if (!target) return;
+        for (let fold = target.closest('details'); fold; fold = fold.parentElement.closest('details')) {
+            fold.open = true;
+        }
+        if (target.id.startsWith('card-')) {
+            const card = (target.closest('p') || target).nextElementSibling;
+            if (card?.tagName === 'DETAILS') card.open = true;
+        }
+        target.focus({preventScroll: true});
+        target.scrollIntoView({block: 'start', inline: 'nearest'});
+    });
+    report.querySelectorAll('button[data-jump]').forEach(button => { button.hidden = false; });
+})();
 """
 
 
-def _page(title: str, nav: str, body: str) -> str:
+def _page(title: str, body: str, *, report_context: str = "") -> str:
+    if report_context:
+        body_class = ' class="portable-report"'
+        content = ('<main id="report-scroll" class="report-scroll" tabindex="0" aria-label="报告正文">'
+                   f'<div class="report-content"><nav><span>{escape(report_context)}</span></nav>{body}</div></main>'
+                   f'<script>{_JUMPS}</script>')
+    else:
+        body_class = ""
+        content = f"<main>{body}</main>"
     return f"""<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)}</title><style>{_STYLE}</style></head><body>{nav}<main>{body}</main></body></html>
+<title>{escape(title)}</title><style>{_STYLE}</style></head><body{body_class}>{content}</body></html>
 """
 
 
-def _body(markdown: str, links: dict[str, str], used_links: set[str]) -> str:
-    # The reports mix Markdown with HTML disclosure lists. Preserve these and
-    # their jump anchors without carrying active content into local HTML files.
+def _remove_link(link: Tag) -> None:
+    parent = link.parent
+    before, after = link.previous_sibling, link.next_sibling
+    if isinstance(before, NavigableString) and before.rstrip().endswith("·"):
+        before.replace_with(before.rstrip()[:-1].rstrip())
+    elif isinstance(after, NavigableString) and after.lstrip().startswith("·"):
+        after.replace_with(after.lstrip()[1:].lstrip())
+    link.decompose()
+    if parent.name in {"p", "li"} and parent.find() is None and not parent.get_text(strip=True):
+        parent.decompose()
+
+
+def _body(markdown: str, *, id_prefix: str = "", load_detail: Callable[[str], str | None] | None = None,
+          short_csv: str | None = None) -> BeautifulSoup:
+    # Keep only allowed markup and attributes from the archived Markdown.
+    # Navigation controls and expandable attachments are generated here.
     document = BeautifulSoup(_MARKDOWN.render(markdown), "html.parser")
     for element in document.find_all(["script", "style"]):
         element.decompose()
@@ -65,26 +128,70 @@ def _body(markdown: str, links: dict[str, str], used_links: set[str]) -> str:
         tag.attrs = {}
         if tag.name == "details" and "open" in attrs:
             tag["open"] = ""
-        if tag.name != "a":
-            continue
-        if anchor := attrs.get("id"):
-            tag["id"] = anchor
-        href = attrs.get("href", "")
+        if tag.name == "a":
+            if anchor := attrs.get("id"):
+                tag["id"] = id_prefix + anchor
+                tag["class"] = "report-anchor"
+                tag["tabindex"] = "-1"
+            if href := attrs.get("href"):
+                tag["href"] = href
+    detail_count = 0
+    for link in document.select("a[href]"):
+        href = link["href"]
         path, sep, fragment = href.partition("#")
-        if path.startswith("./"):
-            path = path[2:]
-        if path in links:
-            tag["href"] = links[path] + sep + fragment
-            used_links.add(path)
-        elif not path and sep and fragment in anchors:
-            tag["href"] = href
-        elif href.startswith(("https://", "http://")):
-            tag["href"] = href
-        elif not tag.attrs:
-            # Some archive revisions list section jumps even on days when the
-            # section has no members. Keep the label as plain text.
-            tag.unwrap()
-    return str(document)
+        if not path and sep:
+            if fragment in anchors:
+                link.name = "button"
+                del link["href"]
+                link["type"] = "button"
+                link["data-jump"] = id_prefix + fragment
+                link["hidden"] = ""
+            else:
+                link.unwrap()
+            continue
+        if href.startswith(("https://", "http://")):
+            continue
+        relative = path.removeprefix("./")
+        if short_csv is not None and relative == "short_candidates.csv":
+            disclosure = document.new_tag("details", attrs={"class": "inline-csv"})
+            summary = document.new_tag("summary", string="Short candidates CSV")
+            content = document.new_tag("pre", string=short_csv)
+            disclosure.extend([summary, content])
+            if paragraph := link.find_parent("p"):
+                label = link.get_text(strip=True)
+                if paragraph.get_text(strip=True) in {label, f"CSV:{label}"}:
+                    paragraph.replace_with(disclosure)
+                else:
+                    paragraph.insert_after(disclosure)
+                    _remove_link(link)
+            else:
+                link.replace_with(disclosure)
+        elif load_detail is not None and (source := load_detail(relative)) is not None:
+            detail_count += 1
+            disclosure = document.new_tag("details", attrs={"class": "inline-report"})
+            summary = document.new_tag("summary", string=f"Full Report · {Path(relative).stem}")
+            disclosure.append(summary)
+            detail = _body(source, id_prefix=f"full-{detail_count}-")
+            disclosure.extend(list(detail.contents))
+            if paragraph := link.find_parent("p"):
+                paragraph.insert_after(disclosure)
+            elif container := link.find_parent(["li", "td", "th"]):
+                container.append(disclosure)
+            else:
+                link.insert_after(disclosure)
+            if link.get_text(strip=True) == Path(relative).stem:
+                link.unwrap()
+            else:
+                _remove_link(link)
+        else:
+            if relative.split("?", 1)[0] in {
+                "../action_list.md", "../weekly_review.md",
+                "../../reports/review.html", "../../../reports/review.html",
+            }:
+                _remove_link(link)
+            else:
+                link.unwrap()
+    return document
 
 
 def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArchive | None,
@@ -102,68 +209,50 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
         change = record["change"]
         prior_action = ActionState(change["action"][0]) if change["comparable"] else None
         record["judgment"] = judgment(by_symbol[record["symbol"]], prior_action=prior_action)
-    links = {f"detailed/{s}.md": f"detailed/{s}.html" for s in symbols if Path(s).name == s}
-    offline_link = (manifest.get("input_provenance") or {}).get("offline_review_link")
-    if offline_link:
-        for suffix in ("", "&mode=discovery"):
-            links[offline_link + suffix] = f"../../review.html?day={day}{suffix}"
-    used_links: set[str] = set()
-    destination = history / day
-    with TemporaryDirectory(dir=history, prefix=".render-") as temp:
-        stage = Path(temp) / day
-        (stage / "detailed").mkdir(parents=True)
-        if manifest.get("short_research") and (snapshot / "short_candidates.csv").is_file():
-            links["short_candidates.csv"] = "short_candidates.csv"
+    detail_paths = {f"detailed/{s}.md" for s in symbols if Path(s).name == s}
+    detail_sources: dict[str, str] = {}
 
-        def save(path: Path, title: str, source: str, mapping: dict[str, str], prefix: str,
-                 symbol: str | None = None) -> None:
-            workspace = f"{prefix}../../review.html?day={day}"
-            query = f"&amp;symbol={quote(symbol, safe='')}" if symbol else ""
-            nav = (f'<nav><a href="{prefix}../../index.html">报告首页</a>'
-                   f'<a href="{prefix}daily.html">日报</a><a href="{prefix}weekly.html">周报</a>'
-                   f'<a href="{workspace}{query}">{"复核这家公司" if symbol else "跟踪与个人复核"}</a>'
-                   f'<a href="{workspace}&amp;mode=discovery">发现新机会</a>'
-                   f'<span>正式 SIP · {day}</span></nav>')
-            path.write_text(_page(f"{day} · {title}", nav, _body(source, mapping, used_links)), encoding="utf-8")
+    def load_detail(relative: str) -> str | None:
+        if relative not in detail_paths:
+            return None
+        if relative not in detail_sources:
+            detail_sources[relative] = (snapshot / relative).read_text(encoding="utf-8")
+        return detail_sources[relative]
 
-        save(stage / "daily.html", "日报", daily, links, "")
-        save(stage / "weekly.html", "周报", weekly, links, "")
-        if "short_candidates.csv" in used_links:
-            (stage / "short_candidates.csv").write_bytes((snapshot / "short_candidates.csv").read_bytes())
-        for rel in sorted(used_links):
-            if not rel.startswith("detailed/"):
-                continue
-            source = (snapshot / rel).read_text(encoding="utf-8")
-            save(stage / links[rel], Path(rel).stem, source,
-                 {"../action_list.md": "../daily.html", "../weekly_review.md": "../weekly.html"}, "../", Path(rel).stem)
+    csv_path = snapshot / "short_candidates.csv"
+    short_csv = csv_path.read_bytes() if manifest.get("short_research") and csv_path.is_file() else None
+    stage = history / day
+    (stage / "detailed").mkdir(parents=True)
 
-        research["detailSymbols"] = sorted(Path(p).stem for p in used_links if p.startswith("detailed/"))
-        payload = json.dumps(research, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
-        (stage / "review-data.js").write_text(f"window.receiveResearchDay({payload});\n", encoding="utf-8")
+    def save(path: Path, title: str, body: BeautifulSoup) -> None:
+        page = _page(f"{day} · {title}", str(body), report_context=f"正式 SIP · {day} · {title}")
+        path.write_text(page, encoding="utf-8")
 
-        if not destination.exists():
-            stage.rename(destination)
-        else:
-            # A retry (or an updated presentation) replaces only complete files
-            # for the same immutable session, after all rendering has succeeded.
-            (destination / "detailed").mkdir(exist_ok=True)
-            for file in stage.rglob("*"):
-                if file.is_file():
-                    os.replace(file, destination / file.relative_to(stage))
+    csv_text = short_csv.decode("utf-8") if short_csv is not None else None
+    save(stage / "daily.html", "日报", _body(daily, load_detail=load_detail, short_csv=csv_text))
+    save(stage / "weekly.html", "周报", _body(weekly, load_detail=load_detail, short_csv=csv_text))
+    if short_csv is not None:
+        (stage / "short_candidates.csv").write_bytes(short_csv)
+    for relative, source in sorted(detail_sources.items()):
+        path = Path(relative)
+        save(stage / path.with_suffix(".html"), path.stem, _body(source))
+
+    research["detailSymbols"] = sorted(Path(p).stem for p in detail_sources)
+    payload = json.dumps(research, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+    (stage / "review-data.js").write_text(f"window.receiveResearchDay({payload});\n", encoding="utf-8")
     return research
 
 
-def _index(output: Path, data: dict, first_readable: str | None) -> Path:
+def _stage_index(stage: Path, output: Path, data: dict, first_readable: str | None) -> None:
     day = data["day"]
     def links(token: str) -> str:
         return (f'<a href="history/{token}/daily.html">日报</a> · '
                 f'<a href="history/{token}/weekly.html">周报</a>')
 
-    rows = []
-    for folder in sorted((output / "history").iterdir(), reverse=True):
-        if (_DAY.fullmatch(folder.name) and folder.name < day
-                and all((folder / name).is_file() for name in ("daily.html", "weekly.html"))):
-            rows.append(f"<li>{folder.name}　{links(folder.name)}</li>")
+    folders = {p.name: p for p in (output / "history").glob("*") if _DAY.fullmatch(p.name)}
+    folders.update((p.name, p) for p in (stage / "history").iterdir())
+    rows = [f"<li>{date}　{links(date)}</li>" for date, folder in sorted(folders.items(), reverse=True)
+            if date < day and all((folder / name).is_file() for name in ("daily.html", "weekly.html"))]
     def names(items):
         return "、".join(escape(s) for s in items) or "无"
 
@@ -193,21 +282,65 @@ def _index(output: Path, data: dict, first_readable: str | None) -> Path:
             f'<a href="history/{day}/weekly.html">阅读周报</a></section>')
     if rows:
         body += '<h2>历史报告</h2><ul class="archive">' + "".join(rows) + "</ul>"
-    path = output / "index.html"
-    with TemporaryDirectory(dir=output, prefix=".index-") as tmpdir:
-        assets = files(__package__).joinpath("assets")
-        dates = sorted((p.name for p in (output / "history").iterdir() if _DAY.fullmatch(p.name)
-                        and p.name <= day and (p / "review-data.js").is_file()), reverse=True)
-        options = "".join(f'<option value="{s}">{s}</option>' for s in dates)
-        for name in ("review-workflow.js", "review.html"):
-            content = assets.joinpath(name).read_text(encoding="utf-8")
-            temp_asset = Path(tmpdir) / name
-            temp_asset.write_text(content.replace("<!--SESSION_OPTIONS-->", options), encoding="utf-8")
-            os.replace(temp_asset, output / name)
-        temp = Path(tmpdir) / "index.html"
-        temp.write_text(_page(f"选股报告 · {day}", "", body), encoding="utf-8")
-        os.replace(temp, path)
-    return path
+    assets = files(__package__).joinpath("assets")
+    dates = sorted((date for date, folder in folders.items() if date <= day
+                    and (folder / "review-data.js").is_file()), reverse=True)
+    options = "".join(f'<option value="{s}">{s}</option>' for s in dates)
+    for name in ("review-workflow.js", "review.html"):
+        content = assets.joinpath(name).read_text(encoding="utf-8")
+        (stage / name).write_text(content.replace("<!--SESSION_OPTIONS-->", options), encoding="utf-8")
+    (stage / "index.html").write_text(_page(f"选股报告 · {day}", body), encoding="utf-8")
+
+
+def _install_export(stage: Path, output: Path) -> None:
+    """Install staged files with the homepage last and undo a failed install."""
+    paths = sorted(p.relative_to(stage) for p in stage.rglob("*") if p.is_file())
+    index = Path("index.html")
+    paths.remove(index)
+    paths.append(index)
+    backups = Path(mkdtemp(dir=output, prefix=".reading-backup-"))
+    installed: list[Path] = []
+    created_dirs: set[Path] = set()
+    keep_backups = False
+    try:
+        for relative in paths:
+            target = output / relative
+            if target.exists() or target.is_symlink():
+                saved = backups / relative
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.link(target, saved, follow_symlinks=False)
+                except OSError:
+                    shutil.copy2(target, saved, follow_symlinks=False)
+        for relative in paths:
+            target = output / relative
+            parent = target.parent
+            while parent != output and not parent.exists():
+                created_dirs.add(parent)
+                parent = parent.parent
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(stage / relative, target)
+            installed.append(relative)
+    except BaseException:
+        try:
+            for relative in reversed(installed):
+                saved = backups / relative
+                if saved.exists() or saved.is_symlink():
+                    os.replace(saved, output / relative)
+                else:
+                    (output / relative).unlink()
+        except OSError as exc:
+            keep_backups = True
+            raise OSError(f"Could not restore the prior reading export; remaining backups in {backups}") from exc
+        for folder in sorted(created_dirs, key=lambda path: len(path.parts), reverse=True):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass  # A concurrently created file may now use the directory.
+        raise
+    finally:
+        if not keep_backups:
+            shutil.rmtree(backups, ignore_errors=True)
 
 
 def export_reading_reports(snapshot_root: Path, *, include_history: bool = False,
@@ -216,7 +349,6 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
         raise ValueError("pre-earnings penalty must be between 0 and 1")
     root = snapshot_root.resolve()
     output = (root.parent if root.name == "decisions" else root) / "reports"
-    history = output / "history"
     with (root / ".latest_production.lock").open("a") as lock:
         # Share the writer's lock so a retry cannot install yesterday's index
         # after a newer publication. Select the pointer again under the lock.
@@ -263,18 +395,22 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
                 _LOG.warning("Omitting unavailable production archive for %s: %s", token, exc)
                 return None
 
-        def export(token: str, archive: ResearchArchive) -> dict:
-            previous = load_history(prior_session(token))
-            return _export_day(root / token / "production", archive, previous, history, penalties)
-
-        history.mkdir(parents=True, exist_ok=True)
-        if include_history:
-            for folder in sorted(root.iterdir()):
-                if not _DAY.fullmatch(folder.name) or folder.name >= day:
-                    continue
-                if archive := load_history(folder.name):
-                    export(folder.name, archive)
         current = load(day)
         if current is None or current.manifest_digest != latest["manifest_sha256"]:
             raise ValueError("latest snapshot identity changed during report export")
-        return _index(output, export(day, current), latest.get("first_readable_at_utc"))
+        output.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=output, prefix=".render-") as temp:
+            stage = Path(temp)
+
+            def export(token: str, archive: ResearchArchive) -> dict:
+                previous = load_history(prior_session(token))
+                return _export_day(root / token / "production", archive, previous, stage / "history", penalties)
+
+            if include_history:
+                for folder in sorted(root.iterdir()):
+                    if _DAY.fullmatch(folder.name) and folder.name < day and (archive := load_history(folder.name)):
+                        export(folder.name, archive)
+            data = export(day, current)
+            _stage_index(stage, output, data, latest.get("first_readable_at_utc"))
+            _install_export(stage, output)
+        return output / "index.html"
