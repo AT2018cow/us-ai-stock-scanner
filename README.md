@@ -150,7 +150,7 @@ python scripts/decision_status.py --json
 
 定时任务在 `outputs/decisions/publication_attempts/<style>/<mode>/` 保存逐次 JSON 回执，包括预热结果、正式发布结果、开始和结束时间、策略版本、名单身份与 manifest 校验值。正式模式缺少 Alpaca 凭证时会记录失败并返回非零。新 SIP 快照在暂存目录校验通过后才取得正式路径，随后更新指针。回执分别记录 QQQ 缺少完整交易日、快照校验失败和指针写入失败。同日重跑沿用首次指针发布时间，旧指针没有记录时显示未知。读端验证报告与详情页的完整性及 SIP 来源。
 
-预热回执分别统计可用缓存、财务证据不足（`incomplete`）及执行失败（`failed`），并在 `prewarm_issues` 记录受影响证券及原因。只有证据不足时，`prewarm_status` 为 `incomplete`，当期正式报告发布或复用成功则退出 `0`。抓取、写入或无法解释的缓存校验失败仍返回非零。原有熔断和映射冲突仍阻断扫描。
+预热回执分别统计可用缓存、财务证据不足（`incomplete`）、未映射证券（`unmapped`）及执行失败（`failed`），并在 `prewarm_issues` 记录受影响证券及原因。财务证据不足和未映射证券允许当期正式报告在发布或复用成功时退出 `0`。如果执行失败仅来自个股补充财报的 `xbrl_unavailable` 异常，当期正式 SIP 报告通过发布校验后也退出 `0`，回执保留失败明细并标记 `prewarm_status=degraded`。主 SEC 抓取、写入、其他回退异常及无法解释的缓存校验失败仍返回非零。熔断和映射冲突会阻断扫描。单独预热仍对执行异常返回非零。
 
 `scripts/refresh_sec_cache.py` 是纯 SEC 缓存预热脚本（只刷新
 `cache/` 解析缓存，从不触发扫描、不写报告），适合手工单独预热：

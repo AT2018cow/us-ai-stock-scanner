@@ -227,6 +227,16 @@ def _run_attempt(
     return int(prewarm_failed)
 
 
+def _only_xbrl_fallback_failures(receipt: Mapping[str, Any]) -> bool:
+    failed = receipt["prewarm_counts"]["failed"]
+    return failed > 0 and failed == sum(
+        issue["status"] == "failed"
+        and issue["reason_code"] == "sec_filing_fallback_failed"
+        and issue.get("fallback_status") == "xbrl_unavailable"
+        for issue in receipt["prewarm_issues"]
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="Production daily report: SEC prewarm and full post-close SIP scan. Run without arguments after setup."
@@ -306,15 +316,22 @@ def main() -> None:
             publication = None
         if publication is not None:
             receipt.update(published_session=publication["decision_date"], publication=publication)
-        if receipt["status"] in {"published", "reused"} and (
-            publication is None
-            or (
+        if receipt["status"] in {"published", "reused"}:
+            if publication is None or (
                 cfg.official_market_mode == "sip_eod"
                 and receipt["published_session"] != receipt["expected_session"]
-            )
-        ):
-            receipt.update(status="failed", reason_code="latest_pointer_verification_failed")
-            exit_code = 1
+            ):
+                receipt.update(status="failed", reason_code="latest_pointer_verification_failed")
+                exit_code = 1
+            elif (
+                cfg.official_market_mode == "sip_eod"
+                and receipt["reason_code"] == "sec_prewarm_failed"
+                and _only_xbrl_fallback_failures(receipt)
+            ):
+                # The formal report passed readback. Preserve each failed
+                # optional XBRL retrieval in the prewarm receipt.
+                receipt.update(prewarm_status="degraded", reason_code="sec_prewarm_xbrl_unavailable")
+                exit_code = 0
 
     receipt.update(finished_at_utc=datetime.now(timezone.utc).isoformat(), exit_code=exit_code)
     write_publication_attempt(receipt_path, receipt)

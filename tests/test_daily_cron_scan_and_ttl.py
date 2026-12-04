@@ -434,7 +434,9 @@ class DailyCronMainTests(unittest.TestCase):
         path, = (self.output / "decisions" / "publication_attempts" / "production" / mode).glob("*.json")
         return json.loads(path.read_text(encoding="utf-8"))
 
-    def _run_main(self, argv, extra_env, prewarm_summary, stage2_result):
+    def _run_main(
+        self, argv, extra_env, prewarm_summary, stage2_result, *, published_date="2026-11-23",
+    ):
         env = {"SEC_USER_AGENT": "unittest-agent", "ALPACA_API_KEY": ""}
         env.update(extra_env)
         stage2_stub = (
@@ -453,7 +455,7 @@ class DailyCronMainTests(unittest.TestCase):
                     ) as stage2:
                         with patch.object(
                             rdc, "read_latest_publication",
-                            return_value={"decision_date": "2026-11-23"},
+                            return_value={"decision_date": published_date},
                         ):
                             rdc.main()
         return prewarm, stage2
@@ -644,6 +646,86 @@ class DailyCronMainTests(unittest.TestCase):
         self.assertEqual(receipt["prewarm_status"], "failed")
         self.assertEqual(receipt["reason_code"], "sec_prewarm_failed")
         self.assertEqual(receipt["exit_code"], 1)
+
+    def _summary_with_xbrl_error(self, *, extra_failure=None):
+        evidence_gaps = [f"GAP{i}" for i in range(36)]
+        unmapped = ["HEI.A", "MOG.A", "UHAL.B", *(f"NO_CIK{i}" for i in range(8))]
+        symbols = ["AEE", *evidence_gaps]
+        if extra_failure is not None:
+            symbols.append("OTHER")
+        mapped = {symbol: str(i) for i, symbol in enumerate(symbols, 1)}
+
+        def load_fundamental(sec, symbol, cik, cfg, *, force_refresh_parsed):
+            if symbol == "AEE":
+                raise rsc.SecFilingFallbackError("xbrl_unavailable")
+            if symbol == "OTHER":
+                raise extra_failure
+            return {
+                "fundamental_facts_cover_latest_periodic": False,
+                "fundamental_edgartools_fallback_status": "ttm_not_fresh",
+            }
+
+        cfg = replace(rdc.load_config("configs/config.production.json"), cache_dir=str(self.output))
+        with patch.object(rsc, "load_valid_parsed_fundamental_cache", return_value=None), \
+             patch.object(rsc, "load_one_fundamental", side_effect=load_fundamental):
+            return rsc.refresh_symbols(
+                symbols + unmapped, mapped, MagicMock(), cfg, max_age_sec=14400,
+            )
+
+    def test_xbrl_exception_warns_after_verified_formal_publication(self) -> None:
+        summary = self._summary_with_xbrl_error()
+        self._run_main([], {"ALPACA_API_KEY": "test-key"}, summary, self._successful_scan())
+        receipt = self._receipt()
+        self.assertEqual(receipt["status"], "published")
+        self.assertEqual(receipt["prewarm_status"], "degraded")
+        self.assertEqual(receipt["reason_code"], "sec_prewarm_xbrl_unavailable")
+        self.assertEqual(receipt["exit_code"], 0)
+        self.assertEqual(receipt["prewarm_counts"], {
+            "total": 48, "refreshed": 0, "skipped_valid": 0, "failed": 1,
+            "incomplete": 36, "unmapped": 11, "conflicted": 0,
+        })
+        self.assertEqual([i for i in receipt["prewarm_issues"] if i["status"] == "failed"], [{
+            "symbol": "AEE", "cik": "1", "status": "failed",
+            "reason_code": "sec_filing_fallback_failed", "fallback_status": "xbrl_unavailable",
+            "error_type": "SecFilingFallbackError",
+        }])
+
+    def test_xbrl_exception_warns_after_verified_formal_reuse(self) -> None:
+        summary = self._summary_with_xbrl_error()
+        scan = {**self._successful_scan(), "decision_output_status": "reused"}
+        self._run_main([], {"ALPACA_API_KEY": "test-key"}, summary, scan)
+        receipt = self._receipt()
+        self.assertEqual((receipt["status"], receipt["prewarm_status"], receipt["exit_code"]),
+                         ("reused", "degraded", 0))
+
+    def test_xbrl_exception_cannot_hide_core_write_failure(self) -> None:
+        summary = self._summary_with_xbrl_error(extra_failure=rsc.SecCacheWriteError("write failed"))
+        with self.assertRaises(SystemExit) as result:
+            self._run_main([], {"ALPACA_API_KEY": "test-key"}, summary, self._successful_scan())
+        receipt = self._receipt()
+        self.assertEqual(result.exception.code, 1)
+        self.assertEqual((receipt["status"], receipt["prewarm_status"], receipt["exit_code"]),
+                         ("published", "failed", 1))
+        self.assertEqual(receipt["prewarm_counts"]["failed"], 2)
+
+    def test_xbrl_exception_cannot_hide_stale_publication(self) -> None:
+        summary = self._summary_with_xbrl_error()
+        with self.assertRaises(SystemExit) as result:
+            self._run_main([], {"ALPACA_API_KEY": "test-key"}, summary, self._successful_scan(),
+                           published_date="2026-11-20")
+        receipt = self._receipt()
+        self.assertEqual(result.exception.code, 1)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["reason_code"], "latest_pointer_verification_failed")
+
+    def test_xbrl_exception_remains_nonzero_when_only_prewarming(self) -> None:
+        summary = self._summary_with_xbrl_error()
+        with self.assertRaises(SystemExit) as result:
+            self._run_main(["--skip-scan"], {}, summary, self._successful_scan())
+        receipt = self._receipt("prewarm_only")
+        self.assertEqual(result.exception.code, 1)
+        self.assertEqual((receipt["status"], receipt["prewarm_status"], receipt["exit_code"]),
+                         ("failed", "failed", 1))
 
     def test_prewarm_only_with_incomplete_evidence_exits_zero(self) -> None:
         _, scan = self._run_main(

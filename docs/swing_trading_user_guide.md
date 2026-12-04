@@ -48,7 +48,7 @@
 
 输出包含期望日、已发布日、首次可读时间和可用报告路径。旧快照可能没有首次可读时间。后面三种告警状态 `overdue`、`failed`、`invalid` 的退出码为 1。正式回执位于 `outputs/decisions/publication_attempts/production/formal/`，可核对运行结果和失败阶段。调整开关、修改自选文件或比较报告时，用独立的 `--decision-output-root`，因为正式归档按交易日和档案身份保留。带 `--limit`、`--skip-scan` 或有扫描上限的运行属于非正式流程，正式发布以回执为准。
 
-排查 SEC 预热时，一起看回执的 `status`、`prewarm_status` 和 `prewarm_issues`。例如，`published` 与 `incomplete` 同时出现，表示报告已发布，部分证券的最新财务证据尚未通过校验，可按代码和 CIK 查明原因。仅有这类缺口时，成功发布或复用的任务退出 `0`。如 `prewarm_status=failed`，检查实际抓取、写入、校验或映射故障，正式名单是否已更新仍看发布状态。缺少 `prewarm_issues` 的旧回执可能把证据不足也计入 `failed`，研判历史运行时应同时看 `incomplete` 和发布状态。
+排查 SEC 预热时，一起看回执的 `status`、`prewarm_status` 和 `prewarm_issues`。`published` 与 `incomplete` 同时出现，表示报告已发布，部分证券的最新财务证据尚未通过校验。若当期正式 SIP 报告已验证且预热仅有个股 XBRL 回退异常，回执显示 `prewarm_status=degraded`，任务退出 `0`，受影响的证券仍计入 `failed` 并可按代码和 CIK 查看。`prewarm_status=failed` 时检查实际抓取、写入、校验或映射故障，正式名单是否已更新仍看发布状态。缺少 `prewarm_issues` 的旧回执可能把证据不足也计入 `failed`，研判历史运行时应同时看 `incomplete` 和发布状态。
 
 ## 读日报、周报和详报
 
