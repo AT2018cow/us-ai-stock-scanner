@@ -1271,6 +1271,8 @@ class SecFilingFallbackError(RuntimeError):
 
 
 class SecClient:
+    strict_cache_writes: bool = False
+
     def __init__(
         self,
         session: requests.Session,
