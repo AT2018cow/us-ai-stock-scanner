@@ -42,6 +42,8 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 - [中短线选股与复核手册](swing_trading_user_guide.md) — 报告首页、个人笔记与提醒、发布排查、次日开盘复核和前向台账。
 
+- [2026-12-04 本地数据盘点与项目迁移指南](project_migration_and_data_inventory_20261204.md) — 全仓库空间盘点、Git 跟踪边界、必须手动迁移的本地状态（`.env`、`data/watchlist_history/`、`outputs/decisions/`、浏览器笔记）、缓存取舍与新环境重建清单。
+
 - [2026-11-06 本轮修改与使用影响](changes_and_usage_20261106.md) — 统一说明日常命令、收盘门禁、SIP/IEX、旧快照/缓存、报告变化及研究工具兼容性。
 - `company_quality_v1_policy.md` — Pre-registered Company Quality v1 components, thresholds, and coverage rules.
 - `entry_quality_v1_policy.md` — Pre-registered Entry Quality v1 states and readiness rules.
