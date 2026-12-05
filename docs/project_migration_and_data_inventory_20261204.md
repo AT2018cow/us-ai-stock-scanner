@@ -178,7 +178,7 @@
 .venv/bin/python -m unittest discover -s tests
 
 # 2. 校验最新正式决策快照
-.venv/bin/python scripts/validate_mvp_snapshot.py --snapshot-dir outputs/decisions/2026-12-03/production
+.venv/bin/python scripts/validate_mvp_snapshot.py outputs/decisions/2026-12-03/production
 
 # 3. 校验报告首页是否已重建
 test -f outputs/reports/index.html && test -f outputs/reports/review.html
