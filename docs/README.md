@@ -58,6 +58,7 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 3. Current Baseline Reviews & Decisions
 
+- [2026-12-06 价值与回踩研究输入身份审查](value_pullback_input_identity_audit_20261206.md) — 冻结数据与快照缓存的复现边界、只读身份校验和证据恢复方案。
 - [2026-11-25 中短线有界历史比较](swing_historical_bounded_20261125/README.md) — 11 个正式 SIP 日档的等待、结构退出和排序增量实验，含结算覆盖与独立复算。
 - [2026-11-25 中短线七阶段整体验收](swing_acceptance_20261125/README.md) — 阶段签收、全量回归、旧归档复算、独立反例及前向验收条件。
 - [2026-11-24 人工交易辅助审查](trading_decision_support_review_20261124.md) — 当前代码、生产快照和历史证据复核，以及发布时效、盘中数据、人工复核条件和前瞻验证的改进顺序。
