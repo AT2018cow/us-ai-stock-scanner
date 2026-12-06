@@ -146,9 +146,9 @@
 适合只想在新机器继续跑每日扫描、看离线报告、保留历史正式决策记录：
 
 1. **迁移前在旧机器浏览器导出笔记**：打开 `outputs/reports/review.html` 导出个人笔记与提醒 JSON。
-2. **新机器拉取代码并建环境**。以下命令固定到包含本指南的 `v2.0.1` 标签。
+2. **新机器拉取代码并建环境**。以下命令固定到包含本指南及正式发布校验修复的 `v2.0.2` 标签。
    ```bash
-   git clone --branch v2.0.1 https://github.com/AT2018cow/us-ai-stock-scanner.git us-ai-stock-scanner
+   git clone --branch v2.0.2 https://github.com/AT2018cow/us-ai-stock-scanner.git us-ai-stock-scanner
    cd us-ai-stock-scanner
    python3.12 -m venv .venv
    .venv/bin/pip install -e .
