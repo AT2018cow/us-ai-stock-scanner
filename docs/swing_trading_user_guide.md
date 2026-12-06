@@ -40,7 +40,7 @@
 
 阅读副本会先完成整批渲染，再更新已导出的文件。安装阶段遇到文件替换异常时，导出会尝试恢复已替换的文件。如恢复也遇到存储异常，报错会给出剩余备份目录。
 
-上一个交易日的归档缺失、损坏或不可比时，有效的当期报告仍可导出。首页会说明上期变化待核验，损坏归档所在日期见导出警告。若当期归档本身校验失败，按回执排查。
+上一个交易日的归档缺失、损坏或不可比时，有效的当期报告仍可导出。首页会说明上期变化待核验，损坏归档所在日期见导出警告。缺少候选池覆盖记录、或该字段为 `null` 的合法归档仍可导出，覆盖情况显示为未知。若当期归档本身校验失败，按回执排查。
 
 ```bash
 .venv/bin/python scripts/decision_status.py --style production
@@ -54,7 +54,7 @@
 | `overdue` / `failed` | 到可发布时间仍缺少当期有效名单，或该期有失败回执。查看 `reason_code` 和相应正式尝试记录。 |
 | `invalid` | 最新指针、时间、SIP 来源或归档内容未通过检查。先定位报告的校验错误。 |
 
-输出包含期望日、已发布日、首次可读时间和可用报告路径。旧快照可能没有首次可读时间。后面三种告警状态 `overdue`、`failed`、`invalid` 的退出码为 1。正式回执位于 `outputs/decisions/publication_attempts/production/formal/`，可核对运行结果和失败阶段。调整开关、修改自选文件或比较报告时，用独立的 `--decision-output-root`，因为正式归档按交易日和档案身份保留。带 `--limit`、`--skip-scan` 或有扫描上限的运行属于非正式流程，正式发布以回执为准。
+输出包含期望日、已发布日、首次可读时间和可用报告路径。正式名单写入和读回都按交易所实际收盘时间执行 20 分钟门禁，包括提前收盘。合法旧快照没有首次可读时间时，该值保持未知。后面三种告警状态 `overdue`、`failed`、`invalid` 的退出码为 1。对于损坏的快照，可用 `--json` 查看结构化 `invalid` 和校验错误。正式回执位于 `outputs/decisions/publication_attempts/production/formal/`。当 cron 扫描或复用后未能通过指针读回校验，会写入 `latest_pointer_verification_failed` 和完成时间。调整开关、修改自选文件或比较报告时，用独立的 `--decision-output-root`，因为正式归档按交易日和档案身份保留。带 `--limit`、`--skip-scan` 或有扫描上限的运行属于非正式流程，正式发布以回执为准。
 
 排查 SEC 预热时，一起看回执的 `status`、`prewarm_status` 和 `prewarm_issues`。`published` 与 `incomplete` 同时出现，表示报告已发布，部分证券的最新财务证据尚未通过校验。若当期正式 SIP 报告已验证且预热仅有个股 XBRL 回退异常，回执显示 `prewarm_status=degraded`，任务退出 `0`，受影响的证券仍计入 `failed` 并可按代码和 CIK 查看。`prewarm_status=failed` 时检查实际抓取、写入、校验或映射故障，正式名单是否已更新仍看发布状态。缺少 `prewarm_issues` 的旧回执可能把证据不足也计入 `failed`，研判历史运行时应同时看 `incomplete` 和发布状态。
 

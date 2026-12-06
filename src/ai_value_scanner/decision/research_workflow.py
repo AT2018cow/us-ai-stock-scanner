@@ -221,7 +221,9 @@ def build_research_day(current: ResearchArchive, previous: ResearchArchive | Non
     moved = list(reversed(stable))[:len(additions)]
     discovery_set = (daily_set - set(moved)) | set(additions)
     discovery = [d.symbol for d in ranked if d.symbol in discovery_set] if additions else list(daily)
-    universe = current.manifest.get("candidate_universe", {})
+    universe = current.manifest.get("candidate_universe")
+    if universe is None:
+        universe = {}
     complete = (universe.get("contract_version") == "candidate_universe_v1_2026-10-11"
                 and universe.get("discovery_unique_symbols") == len(records) + len(exclusions)
                 and universe.get("excluded_symbols") == len(exclusions))

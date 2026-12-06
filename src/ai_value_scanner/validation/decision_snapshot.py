@@ -708,8 +708,12 @@ def validate_snapshot(
                     "candidate-universe prefilter conservation failed"
                 )
 
-    counts = manifest.get("counts", {}) or {}
-    if int(counts.get("decisions", -1)) != len(decisions):
+    counts = manifest.get("counts")
+    if not isinstance(counts, dict):
+        errors.append("manifest counts must be an object")
+    elif type(counts.get("decisions")) is not int or counts["decisions"] < 0:
+        errors.append("manifest counts.decisions must be a nonnegative integer")
+    elif counts["decisions"] != len(decisions):
         errors.append(
             f"manifest decision count {counts.get('decisions')} "
             f"!= JSONL count {len(decisions)}"
@@ -1092,7 +1096,7 @@ class SnapshotValidationError(ValueError):
 def require_valid_snapshot(root: Path, *, attention_cap: int) -> None:
     try:
         result = validate_snapshot(root, attention_cap=attention_cap)
-    except (OSError, ValueError, TypeError, KeyError) as exc:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         raise SnapshotValidationError(f"official snapshot failed validation: {exc}") from exc
     if not result["ok"]:
         raise SnapshotValidationError(

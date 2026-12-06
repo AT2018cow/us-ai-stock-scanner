@@ -83,6 +83,18 @@ def verify_files(root: Path, expected: dict[str, str]) -> dict:
     return {"expected": len(expected), "counts": dict(counts), "problems": problems}
 
 
+def verify_snapshot_sip_cache(root: Path, expected: dict[str, str]) -> dict:
+    result = verify_files(root, expected)
+    # The pinned historical postprocessor opens every matching path before
+    # inspecting its rows. Even an extra file without the signal date can fail.
+    consumed = {path.relative_to(root).as_posix() for path in (root / "cache/alpaca_sip").glob("bars_*.json")}
+    extra = sorted(consumed.difference(expected))
+    if extra:
+        result["counts"]["extra"] = len(extra)
+        result["problems"].extend({"path": name, "status": "extra"} for name in extra)
+    return result
+
+
 def verify_git_sources(ref: str, expected: dict[str, str]) -> dict:
     counts = Counter()
     problems = []
@@ -110,7 +122,8 @@ def verify_source_tree(ref: str, expected: dict[str, str]) -> dict:
 
 
 def ok(result: dict) -> bool:
-    return result["expected"] > 0 and result["counts"].get("match", 0) == result["expected"]
+    return (not result["problems"] and result["expected"] > 0
+            and result["counts"].get("match", 0) == result["expected"])
 
 
 def main() -> int:
@@ -181,7 +194,8 @@ def main() -> int:
     # validator. The additional receipts are recorded in the 2026-12-06 audit.
     groups["snapshot_validator_inputs"] = read_checksums(SNAPSHOT_SUPPORT, SNAPSHOT_SUPPORT_SHA256)
     for name, expected in groups.items():
-        results[name] = verify_files(args.snapshot_input_root, expected)
+        verify = verify_snapshot_sip_cache if name == "snapshot_sip_cache" else verify_files
+        results[name] = verify(args.snapshot_input_root, expected)
 
     code_ok = (ok(results["historical_sources"]) and ok(results["historical_postprocessors"])
                and ok(results["historical_snapshot_validator"])

@@ -4536,6 +4536,8 @@ def write_latest_decision_pointer(
     instead of silently publishing a wrong identity. The write is atomic
     (temp file + replace) and refuses to move the pointer backwards in time.
     """
+    from .reporting.publication import validate_publication_timing
+
     date_token = str(decision_date)
     if (
         not date_token.strip()
@@ -4619,7 +4621,8 @@ def write_latest_decision_pointer(
     # Serialize the monotonic-date check and publication across threads/processes.
     with (root / f".latest_{strategy_style or 'default'}.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        pointer["first_readable_at_utc"] = datetime.now(timezone.utc).isoformat()
+        publication_now = datetime.now(timezone.utc)
+        pointer["first_readable_at_utc"] = publication_now.isoformat()
         if pointer_path.is_file():
             existing = load_latest_pointer_payload(pointer_path)
             existing_day = date_module.fromisoformat(
@@ -4639,6 +4642,11 @@ def write_latest_decision_pointer(
                 # Older pointers never recorded the first publication time.
                 pointer["first_readable_at_utc"] = existing.get("first_readable_at_utc")
 
+        provenance = manifest.get("input_provenance")
+        if isinstance(provenance, dict) and provenance.get("market_data_mode") == "sip_eod":
+            validate_publication_timing(
+                requested_day, manifest, pointer["first_readable_at_utc"], now_utc=publication_now,
+            )
         tmp_fd, tmp_name = tempfile.mkstemp(prefix=f".{pointer_path.name}.", suffix=".tmp", dir=root)
         os.close(tmp_fd)
         tmp_path = Path(tmp_name)

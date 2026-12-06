@@ -33,7 +33,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/audit_value_pullback_inputs.py
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/audit_value_pullback_inputs.py --details
 ```
 
-脚本只输出 JSON，默认每组最多显示 5 个异常，`--details` 显示全部异常和期望/实际哈希。`readiness` 分别报告历史代码、三组冻结输入、归档评估和快照输入。`snapshot_recorded_inputs_match` 同时要求原研究记录的输入和 `snapshot_validator_inputs` 中的辅助文件匹配。退出码 `0` 表示所需校验全部通过。`1` 表示存在不匹配或缺失。`2` 表示校验清单、输入格式或代码引用无法读取或验证。目前预期退出 `1`，快照财务缓存显示 724 个 mismatch。三组 checkpoint 缺 pickle 会单独报告，可以从冻结输入重新 prepare。`--code-ref` 指向的本地提交须通过源码、后处理脚本、快照校验器和 Python 源文件集合检查。
+脚本只输出 JSON，默认每组最多显示 5 个异常，`--details` 显示全部异常和可用的期望/实际哈希。`readiness` 分别报告历史代码、三组冻结输入、归档评估和快照输入。`snapshot_recorded_inputs_match` 要求原研究记录的输入与 `snapshot_validator_inputs` 中的辅助文件均匹配，且 `cache/alpaca_sip/` 没有清单外的 `bars_*.json`。多余文件在 `snapshot_sip_cache` 中标为 `extra`。即使额外文件价格相同，校验也会拒绝该输入集合，因为历史脚本会打开所有匹配的文件。退出码 `0` 表示所需校验全部通过。`1` 表示存在不匹配、缺失或额外输入。`2` 表示校验清单、输入格式或代码引用无法读取或验证。审查时本机快照财务缓存显示 724 个 mismatch。三组 checkpoint 缺 pickle 会单独报告，可以从冻结输入重新 prepare。`--code-ref` 指向的本地提交须通过源码、后处理脚本、快照校验器和 Python 源文件集合检查。
 
 在独立暂存目录中按原相对路径放入以下文件，再运行校验脚本。
 
@@ -51,7 +51,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/audit_value_pullback_inputs.py \
 ## 证据恢复方案
 
 1. 查找 2026-11-06 前后的旧服务器备份、磁盘快照、已有研究备份或研究时保留的原始缓存。已知原始证据列在 `snapshot_validation.json` 的 `inputs`；具体相对路径和 SHA256 是恢复清单。Modal Volume 的内容尚未核验，不假定其中存在快照缓存。
-2. 将候选文件复制到独立暂存目录，保留相对路径。记录文件来源，用上述脚本核对原研究输入和 59 份快照辅助文件的 SHA256。缺失或不符时保持未恢复状态。
+2. 将候选文件复制到独立暂存目录，保留相对路径。记录文件来源，用上述脚本核对原研究输入和 59 份快照辅助文件的 SHA256，并确认 SIP 目录没有额外的行情文件。有缺失、不符或额外输入时，不启动历史快照对照。发现额外路径时，重新准备只包含清单文件的暂存目录，不改原缓存。
 3. 从本地 Git 对象导出 `74d5e83` 到独立代码目录，校验 72 个源码/配置、两个后处理文件和历史快照校验器。独立环境应使用研究记录的 Python 3.12、pandas 2.3.0、numpy 2.0.2、scipy 1.15.3，并记录实际依赖版本。
 4. 在隔离目录接入已核对的快照和缓存。先用历史脚本 `scripts/validate_mvp_snapshot.py` 校验 11 月 5 日快照，再执行原快照影子对照，将结果写入新目录。核对原始 `snapshot_validation.json` 所列完整输入、财务来源身份、SIP 收盘价、市值校验与阈值边界，再比较 `snapshot_20261105_top15.csv` 和 `snapshot_summary.csv`。
 5. 如无法找到全部原始文件，保存缺失清单并维持“只能核验存档”的状态。新的下载或更新缓存可用于另立身份的新研究，无法证明等同于原快照输入，也不能使用旧 run-id 强行续跑。

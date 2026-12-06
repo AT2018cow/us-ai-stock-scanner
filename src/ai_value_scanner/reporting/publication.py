@@ -9,7 +9,8 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from ..market_data import sip_publication_window
+from ..market_calendar import is_session_day, session_close_utc
+from ..market_data import SIP_PUBLICATION_DELAY, sip_publication_window
 from ..validation.decision_snapshot import require_valid_snapshot
 from .snapshot import (
     decision_snapshot_paths,
@@ -62,14 +63,10 @@ def read_latest_publication(
         )
     ):
         raise ValueError("latest pointer and manifest policy or style differ")
-    first_readable = pointer.get("first_readable_at_utc")
-    if first_readable is not None:
-        published_at = _publication_time(first_readable)
-        generated_at = _publication_time(manifest.get("generated_at_utc"))
-        if published_at < generated_at:
-            raise ValueError("first publication precedes snapshot generation")
-        if published_at > (now_utc or datetime.now(timezone.utc)):
-            raise ValueError("first publication is in the future")
+    validate_publication_timing(
+        day, manifest, pointer.get("first_readable_at_utc"),
+        now_utc=now_utc or datetime.now(timezone.utc), require_sip=require_sip,
+    )
     validate_publication_reports(paths.root, manifest, require_sip=require_sip)
     return {
         **pointer,
@@ -114,6 +111,34 @@ def _publication_time(value: Any) -> datetime:
     if instant.utcoffset() is None:
         raise ValueError("publication timestamps must include their timezone")
     return instant
+
+
+def validate_publication_timing(
+    day: date, manifest: dict, first_readable: Any, *, now_utc: datetime, require_sip: bool = False,
+) -> None:
+    """Apply the official SIP clock to both new pointers and restored ones."""
+    provenance = manifest.get("input_provenance")
+    sip = require_sip or (isinstance(provenance, dict) and provenance.get("market_data_mode") == "sip_eod")
+    if sip:
+        if not is_session_day(day):
+            raise ValueError("official SIP snapshot date is not a trading session")
+        earliest = session_close_utc(day) + SIP_PUBLICATION_DELAY
+        if now_utc < earliest:
+            raise ValueError("official SIP publication is before the completed-session delay")
+        generated_at = _publication_time(manifest.get("generated_at_utc"))
+        if generated_at < earliest:
+            raise ValueError("official SIP snapshot was generated before the completed-session delay")
+        if generated_at > now_utc:
+            raise ValueError("official SIP snapshot generation is in the future")
+    elif first_readable is not None:
+        generated_at = _publication_time(manifest.get("generated_at_utc"))
+    # Old archives may have a valid session and no recorded first-readable time.
+    if first_readable is not None:
+        published_at = _publication_time(first_readable)
+        if published_at < generated_at:
+            raise ValueError("first publication precedes snapshot generation")
+        if published_at > now_utc:
+            raise ValueError("first publication is in the future")
 
 
 def write_publication_attempt(path: Path, receipt: dict[str, Any]) -> None:

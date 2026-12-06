@@ -2,12 +2,17 @@
 from __future__ import annotations
 
 import json
+import io
 import os
+import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -21,6 +26,7 @@ from ai_value_scanner.reporting.reader import _body, export_reading_reports
 from ai_value_scanner.reporting.snapshot import load_snapshot_decisions, write_decision_snapshot
 from ai_value_scanner.scanner import write_latest_decision_pointer
 from ai_value_scanner.validation.decision_snapshot import validate_snapshot
+from scripts import decision_status, run_daily_cron
 from test_code_review_repair_r07_alerts import BASE as READY_METRICS
 
 
@@ -38,17 +44,19 @@ class PublicationTests(unittest.TestCase):
         self.addCleanup(scanner_clock.stop)
         self.scanner_clock.now.return_value = clock("2026-11-23T23:05:00")
 
-    def _snapshot(self, day, *, mode="sip_eod", feed="sip", validate=False, metrics=None, previous=None):
+    def _snapshot(self, day, *, mode="sip_eod", feed="sip", validate=False, metrics=None, previous=None,
+                  generated=None):
         provenance = {"market_data_mode": mode, "market_data_feed": feed}
+        generated = generated or f"{day}T23:00:00+00:00"
         decisions = build_stock_decisions(
             pd.DataFrame([{**(metrics or {}), "symbol": "AAA", "market_asof": day}]),
-            decision_date=day, generated_at_utc=f"{day}T23:00:00+00:00",
+            decision_date=day, generated_at_utc=generated,
             run_provenance=provenance, policy_version="v2", previous_by_symbol=previous,
         )
         return write_decision_snapshot(
             output_root=self.root, strategy_style="production", decisions=decisions,
             daily_attention=decisions, weekly_attention=decisions, decision_date=day,
-            generated_at_utc=f"{day}T23:00:00+00:00", config_fingerprint="test",
+            generated_at_utc=generated, config_fingerprint="test",
             code_sha="fixture", input_provenance=provenance, policy_version="v2",
             layout_version="v2", validate_attention_cap=15 if validate else None,
         )
@@ -58,6 +66,15 @@ class PublicationTests(unittest.TestCase):
 
     def _status(self, when):
         return latest_list_status(self.root, "production", clock(when))
+
+    def _pin_manifest(self, published, manifest, *, legacy=False):
+        pointer = json.loads(published.read_bytes())
+        if legacy:
+            pointer.pop("manifest_sha256", None)
+            pointer.pop("first_readable_at_utc", None)
+        else:
+            pointer["manifest_sha256"] = sha256(manifest.read_bytes()).hexdigest()
+        published.write_text(json.dumps(pointer))
 
     def test_calendar_window_uses_previous_session_during_market_and_holiday(self):
         self._snapshot("2026-11-25")
@@ -98,6 +115,42 @@ class PublicationTests(unittest.TestCase):
         self._publish("2026-11-23")
         self.assertEqual(json.loads(path.read_bytes()), before)
 
+    def test_sip_pointer_respects_normal_and_early_close_delay(self):
+        for day, close_hour in (("2026-11-23", 21), ("2026-11-27", 18)):
+            with self.subTest(day=day):
+                exact = f"{day}T{close_hour:02d}:20:00"
+                early = f"{day}T{close_hour:02d}:19:59"
+                self._snapshot(day, generated=clock(exact).isoformat())
+                self.scanner_clock.now.return_value = clock(early)
+                old = self.root / "latest_production.json"
+                previous_bytes = old.read_bytes() if old.exists() else None
+                with self.assertRaisesRegex(ValueError, "completed-session delay"):
+                    self._publish(day)
+                self.assertEqual(old.read_bytes() if old.exists() else None, previous_bytes)
+                self.scanner_clock.now.return_value = clock(exact)
+                pointer_path = self._publish(day)
+                self.assertEqual(self._status(exact)["status"], "current")
+
+                pointer = json.loads(pointer_path.read_bytes())
+                # A restored pointer must not be trusted even after the delay.
+                pointer_path.write_text(json.dumps({**pointer, "first_readable_at_utc": clock(early).isoformat()}))
+                self.assertEqual(self._status(early)["status"], "invalid")
+                self.assertEqual(self._status(exact)["status"], "invalid")
+                with self.assertRaisesRegex(ValueError, "precedes snapshot generation"):
+                    self._publish(day)
+                pointer_path.write_text(json.dumps(pointer))
+
+    def test_sip_rejects_early_generated_and_non_session_archives(self):
+        for day, generated, error in (
+            ("2026-11-23", "2026-11-23T21:01:00", "generated before the completed-session delay"),
+            ("2026-11-21", "2026-11-21T23:00:00", "not a trading session"),
+        ):
+            with self.subTest(day=day):
+                self._snapshot(day, generated=clock(generated).isoformat())
+                with self.assertRaisesRegex(ValueError, error):
+                    self._publish(day)
+                self.assertFalse((self.root / "latest_production.json").exists())
+
     def test_legacy_first_publication_time_stays_unknown(self):
         self._snapshot("2026-11-23")
         path = self._publish("2026-11-23")
@@ -136,6 +189,66 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self._status("2026-11-24T03:00:00")["status"], "invalid")
         with self.assertRaisesRegex(ValueError, "manifest SHA256 changed"):
             self._publish("2026-11-23")
+
+    def test_invalid_manifest_counts_are_reported_by_the_status_cli(self):
+        snapshot = self._snapshot("2026-11-23")
+        manifest = snapshot.run_manifest_json
+        original = json.loads(manifest.read_bytes())
+        published = self._publish("2026-11-23")
+        for counts, detail in (
+            (["legacy-counts"], "counts must be an object"),
+            ([], "counts must be an object"),
+            (None, "counts must be an object"),
+            ({"decisions": True}, "counts.decisions must be a nonnegative integer"),
+            ({"decisions": 1.5}, "counts.decisions must be a nonnegative integer"),
+            ({"decisions": -1}, "counts.decisions must be a nonnegative integer"),
+        ):
+            manifest.write_text(json.dumps({**original, "counts": counts}))
+            direct = validate_snapshot(snapshot.root)
+            self.assertFalse(direct["ok"])
+            self.assertTrue(any(detail in error for error in direct["errors"]))
+            for legacy in (False, True):
+                with self.subTest(counts=counts, legacy=legacy):
+                    self._pin_manifest(published, manifest, legacy=legacy)
+                    output = io.StringIO()
+                    argv = ["decision_status", "--snapshot-root", str(self.root), "--json"]
+                    with patch.object(sys, "argv", argv), redirect_stdout(output):
+                        self.assertEqual(decision_status.main(), 1)
+                    status = json.loads(output.getvalue())
+                    self.assertEqual(status["status"], "invalid")
+                    self.assertIn(detail, status["error"])
+
+    def test_cron_finishes_receipt_when_reused_snapshot_fails_readback(self):
+        self.root = self.root / "decisions"
+        snapshot = self._snapshot("2026-11-23")
+        published = self._publish("2026-11-23")
+        manifest = snapshot.run_manifest_json
+        manifest.write_text(json.dumps({**json.loads(manifest.read_bytes()), "counts": ["broken"]}))
+        self._pin_manifest(published, manifest)
+        cfg = SimpleNamespace(strategy_style="production", official_market_mode="sip_eod",
+                              sec_cache_ttl_submissions_sec=60, max_symbols=None, output_dir=self.root.parent)
+
+        def reuse(_args, _cfg, _repo, receipt):
+            receipt.update(status="reused", reason_code=None, prewarm_status="succeeded")
+            return 0
+
+        with (
+            patch.object(sys, "argv", ["run_daily_cron"]),
+            patch.object(run_daily_cron, "datetime") as cron_clock,
+            patch.object(run_daily_cron, "load_dotenv"),
+            patch.object(run_daily_cron, "load_config", return_value=cfg),
+            patch.object(run_daily_cron, "_run_attempt", side_effect=reuse),
+        ):
+            cron_clock.now.return_value = clock("2026-11-23T23:30:00")
+            with self.assertRaises(SystemExit) as exc:
+                run_daily_cron.main()
+        self.assertEqual(exc.exception.code, 1)
+        receipt_path, = (self.root / "publication_attempts/production/formal").glob("*.json")
+        receipt = json.loads(receipt_path.read_bytes())
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["reason_code"], "latest_pointer_verification_failed")
+        self.assertEqual(receipt["exit_code"], 1)
+        self.assertIn("finished_at_utc", receipt)
 
     def test_stale_readback_reports_current_session_failure(self):
         self._snapshot("2026-11-23")
@@ -350,6 +463,27 @@ class PublicationTests(unittest.TestCase):
                 self.assertIn("最近发布 · 2026-11-20", index.read_text())
                 self.assertNotIn("history/2026-11-19/daily.html", index.read_text())
                 self.assertIn('"previousDigest":null', self._research_data(index))
+
+    def test_null_candidate_universe_exports_latest_and_history(self):
+        prior = self._snapshot("2026-11-19")
+        latest = self._snapshot("2026-11-20")
+        published = self._publish("2026-11-20")
+        for snapshot in (prior, latest):
+            manifest = snapshot.run_manifest_json
+            manifest.write_text(json.dumps({**json.loads(manifest.read_bytes()), "candidate_universe": None}))
+            self.assertTrue(validate_snapshot(snapshot.root)["ok"])
+        self._pin_manifest(published, latest.run_manifest_json)
+        for include_history in (False, True):
+            with self.subTest(include_history=include_history):
+                index = export_reading_reports(self.root, include_history=include_history)
+                self.assertIn("最近发布 · 2026-11-20", index.read_text())
+                script = self._research_data(index)
+                self.assertIn('"completeUniverse":false', script)
+                self.assertIn('"prefilter":{"min_price":null,"min_dollar_volume":null}', script)
+                if include_history:
+                    self.assertIn("history/2026-11-19/daily.html", index.read_text())
+                    historical = index.parent / "history/2026-11-19/review-data.js"
+                    self.assertIn('"completeUniverse":false', historical.read_text())
 
     def _research_data(self, index):
         return (index.parent / "history/2026-11-20/review-data.js").read_text(encoding="utf-8")
