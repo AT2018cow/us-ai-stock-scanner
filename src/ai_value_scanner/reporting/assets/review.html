@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>选股复核 · 正式收盘报告</title>
+<title>选股复核</title>
 <style>
 html:not([data-theme]),html[data-theme="light"]{color-scheme:light;--page:#f6f7f1;--text:#17332c;
 --panel:#fff;--border:#cbd6ce;--link:#125641;--muted:#475e50;--active:#e8eee7;
@@ -30,7 +30,7 @@ label.field textarea,label.field input{width:100%;display:block}textarea{min-hei
 dt{font-weight:600;margin-top:.5rem}dd{margin-left:0;overflow-wrap:anywhere}#status:empty,#alerts:empty{display:none}#status{margin:.7rem 0}footer{font-size:.9rem}input[type=number]{width:4.6rem}
 @media(max-width:800px){.grid{display:block}main,header>div{padding:.75rem}.pane{padding:.75rem}header h1{width:100%}}
 </style></head><body>
-<header><div><h1>选股复核</h1><a href="index.html">报告首页</a><label>正式 SIP 交易日 <select id="day"><!--SESSION_OPTIONS--></select></label><span id="source-links"></span></div></header>
+<header><div><h1>选股复核</h1><a href="index.html">报告首页</a><label>复核快照 <select id="day"><optgroup label="正式 SIP 收盘"><!--SESSION_OPTIONS--></optgroup><!--RESEARCH_SESSION_OPTIONS--></select></label><span id="source-links"></span></div></header>
 <main>
 <div class="toolbar"><form id="search"><label>查一家公司 <input id="symbol" placeholder="股票代码，如 CTAS" maxlength="32" required></label> <button>查看</button></form>
 <label>每次先看 <input type="number" min="1" max="100" step="1" value="5" id="budget"> 只</label></div>

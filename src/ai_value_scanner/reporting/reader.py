@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import fcntl
+from datetime import datetime
 from functools import lru_cache
 from hashlib import sha256
 from html import escape
@@ -194,6 +195,14 @@ def _body(markdown: str, *, id_prefix: str = "", load_detail: Callable[[str], st
     return document
 
 
+def render_portable_report(
+    title: str, markdown: str, *, context: str, load_detail: Callable[[str], str | None] | None = None,
+    short_csv: str | None = None,
+) -> str:
+    """Render a standalone report with the same detail and scrolling contract."""
+    return _page(title, str(_body(markdown, load_detail=load_detail, short_csv=short_csv)), report_context=context)
+
+
 def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArchive | None,
                 history: Path, penalties: tuple[float, ...]) -> dict:
     day = snapshot.parent.name
@@ -243,7 +252,89 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
     return research
 
 
-def _stage_index(stage: Path, output: Path, data: dict, first_readable: str | None) -> None:
+def _stage_session_section(stage: Path, root: Path, output: Path) -> tuple[str, dict]:
+    from .session import read_session_report, session_publications
+    from .session_review import PHASE_LABELS, load_session_review, review_option
+
+    options = {}
+    archive_root = output / "sessions" / "archive"
+    if not archive_root.is_symlink():
+        for folder in archive_root.glob("*"):
+            try:
+                if not folder.is_symlink() and (folder / "review-data.js").is_file():
+                    options[folder.name] = review_option(json.loads((folder / "review-option.json").read_bytes()), folder.name)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                continue
+    notices = '<p>以下为带截止时间的时段研究。正式最近发布见上方。</p>'
+    try:
+        copies = []
+        phases = set()
+        for snapshot, manifest in session_publications(root, ignore_invalid=True):
+            phase = manifest.get("phase")
+            if phase not in PHASE_LABELS:
+                continue
+            try:
+                html = read_session_report(snapshot)
+                weekly = (read_session_report(snapshot, report="weekly.html")
+                          if "weekly.html" in manifest["files_sha256"] else None)
+                if manifest.get("clock_mode") == "recorded_capture":
+                    delay = f"实际采集落后 {float(manifest['observed_delay_seconds']):.1f} 秒"
+                else:
+                    delay = f"模拟延迟 {int(manifest['clock_delay_seconds'])} 秒"
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                _LOG.warning("Omitting unreadable session report: %s", exc)
+                continue
+            key = None
+            try:
+                review, details = load_session_review(root, snapshot, manifest)
+                key = review["digest"]
+                option = review["session"]
+                target = stage / "sessions" / "archive" / key
+                target.mkdir(parents=True)
+                encoded = json.dumps(review, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")
+                (target / "review-data.js").write_text(f"window.receiveResearchDay({encoded});\n", encoding="utf-8")
+                (target / "review-option.json").write_text(json.dumps(option), encoding="utf-8")
+                (target / "daily.html").write_bytes(html)
+                if weekly is not None:
+                    (target / "weekly.html").write_bytes(weekly)
+                for name, body in details.items():
+                    file = target / name
+                    file.parent.mkdir(exist_ok=True)
+                    file.write_bytes(body)
+                options[key] = option
+            except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                if key is not None:
+                    shutil.rmtree(stage / "sessions" / "archive" / key, ignore_errors=True)
+                    key = None
+                _LOG.warning("Omitting unavailable session review while keeping the standalone report: %s", exc)
+            if phase not in phases:
+                phases.add(phase)
+                copies.append((html, weekly, phase, manifest["cutoff_utc"], manifest["feed"], delay, len(manifest["shortlist"]), key))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        _LOG.warning("Omitting unavailable session research during official report export: %s", exc)
+        return '<section><h2>分时段研究</h2><p>分时段报告暂不可核验。</p></section>', options
+    if not copies:
+        return '<section><h2>分时段研究</h2><p>当前没有已校验的时段报告。</p></section>', options
+    directory = stage / "sessions"
+    directory.mkdir(exist_ok=True)
+    rows = []
+    for html, weekly, phase, cutoff, feed, delay, count, key in copies:
+        (directory / f"{phase}.html").write_bytes(html)
+        weekly_link = ""
+        if weekly is not None:
+            (directory / f"{phase}_weekly.html").write_bytes(weekly)
+            weekly_link = f' · <a href="sessions/{phase}_weekly.html">本周进展</a>'
+        review_link = (f' · <a href="review.html?snapshot={key}">时段复核</a> · '
+                       f'<a href="review.html?snapshot={key}&amp;mode=discovery">时段发现</a>' if key else "")
+        rows.append(f'<li><a href="sessions/{phase}.html">{PHASE_LABELS[phase]}报告</a> · '
+                    f'截止 {escape(cutoff)} · {escape(feed.upper())} · {escape(delay)} · {count} 只入榜'
+                    f'{weekly_link}{review_link}</li>')
+    return "<section><h2>分时段研究</h2>" + notices + "<ul>" + "".join(rows) + "</ul></section>", options
+
+
+def _stage_index(
+    stage: Path, output: Path, data: dict, first_readable: str | None, *, session_root: Path | None = None,
+) -> None:
     day = data["day"]
     def links(token: str) -> str:
         return (f'<a href="history/{token}/daily.html">日报</a> · '
@@ -280,15 +371,31 @@ def _stage_index(stage: Path, output: Path, data: dict, first_readable: str | No
             f'<a href="review.html?day={day}&amp;mode=discovery">发现新机会</a>'
             f'<a href="history/{day}/daily.html">阅读日报</a>'
             f'<a href="history/{day}/weekly.html">阅读周报</a></section>')
+    sessions = {}
+    if session_root is not None:
+        section, sessions = _stage_session_section(stage, session_root, output)
+        body += section
     if rows:
         body += '<h2>历史报告</h2><ul class="archive">' + "".join(rows) + "</ul>"
     assets = files(__package__).joinpath("assets")
     dates = sorted((date for date, folder in folders.items() if date <= day
                     and (folder / "review-data.js").is_file()), reverse=True)
     options = "".join(f'<option value="{s}">{s}</option>' for s in dates)
+    session_options = ""
+    if sessions:
+        from .session_review import PHASE_LABELS
+        session_options = '<optgroup label="时段研究">' + "".join(
+            f'<option value="{key}" data-phase="{item["phase"]}" data-feed="{item["feed"]}" '
+            f'data-clock-mode="{item["clockMode"]}" data-cutoff="{escape(item["cutoff"], quote=True)}" '
+            f'data-config-digest="{item["configDigest"]}">{PHASE_LABELS[item["phase"]]} · '
+            f'{escape(item["cutoff"])} · {item["feed"].upper()} · '
+            f'{"实际接收" if item["clockMode"] == "recorded_capture" else "历史回放"}</option>'
+            for key, item in sorted(sessions.items(), key=lambda kv: datetime.fromisoformat(kv[1]["cutoff"]), reverse=True)
+        ) + '</optgroup>'
     for name in ("review-workflow.js", "review.html"):
         content = assets.joinpath(name).read_text(encoding="utf-8")
-        (stage / name).write_text(content.replace("<!--SESSION_OPTIONS-->", options), encoding="utf-8")
+        (stage / name).write_text(content.replace("<!--SESSION_OPTIONS-->", options)
+                                 .replace("<!--RESEARCH_SESSION_OPTIONS-->", session_options), encoding="utf-8")
     (stage / "index.html").write_text(_page(f"选股报告 · {day}", body), encoding="utf-8")
 
 
@@ -344,7 +451,7 @@ def _install_export(stage: Path, output: Path) -> None:
 
 
 def export_reading_reports(snapshot_root: Path, *, include_history: bool = False,
-                           penalties: tuple[float, ...] = ()) -> Path:
+                           penalties: tuple[float, ...] = (), session_root: Path | None = None) -> Path:
     if any(not isfinite(p) or not 0 <= p <= 1 for p in penalties):
         raise ValueError("pre-earnings penalty must be between 0 and 1")
     root = snapshot_root.resolve()
@@ -411,6 +518,6 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
                     if _DAY.fullmatch(folder.name) and folder.name < day and (archive := load_history(folder.name)):
                         export(folder.name, archive)
             data = export(day, current)
-            _stage_index(stage, output, data, latest.get("first_readable_at_utc"))
+            _stage_index(stage, output, data, latest.get("first_readable_at_utc"), session_root=session_root)
             _install_export(stage, output)
         return output / "index.html"

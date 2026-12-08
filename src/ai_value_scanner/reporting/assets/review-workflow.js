@@ -46,6 +46,49 @@ const parts = {
 const dayPattern = /^\d{4}-\d{2}-\d{2}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const textFields = ["conclusion", "support", "source", "invalidate"];
+const sessionLabels = { overnight: "夜盘", pre_market: "盘前", regular: "常规盘", post_market: "盘后" };
+const sessionReasons = {
+  not_in_session_scope: "不在本轮采集范围",
+  session_quote_unavailable: "已查询，没有可用同步报价",
+  market_only: "有归档行情，未登记评分覆盖",
+  financial_evidence_pending: "财务证据待补",
+  financial_provider_unavailable: "财务来源不可用",
+  financial_issuer_unverified: "财务发行人待核验",
+  daily_history_unavailable: "完成的 SIP 日线缺失",
+  shares_unverified: "股份口径待核验",
+  security_identity_unverified: "证券身份待核验",
+  brokerage_overnight_halt: "券商夜盘停牌",
+  brokerage_overnight_ineligible: "未获券商夜盘资格",
+  quality_or_entry_not_eligible: "质量或入场未达到名单资格",
+  outside_pool_discovery_unconfirmed: "原池外，未确认上行异动",
+  beyond_attention_cap: "已评估，未进入本次名额",
+  selected: "归档确认入榜",
+  scored: "已完成评分",
+};
+const sessionOrigins = {
+  official_shortlist: "最近正式榜内",
+  official_pool: "原池榜外",
+  outside_official_pool: "原池外",
+  baseline_unknown: "最近正式身份待核验",
+};
+const securityIdPattern = /^[A-Za-z0-9:._-]{1,160}$/;
+const validCutoff = (v) => typeof v === "string" &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(v) &&
+  Number.isFinite(Date.parse(v));
+const sameStream = (a, b) => Boolean(a && b && a.phase === b.phase && a.feed === b.feed && a.clockMode === b.clockMode);
+function validSession(s) {
+  return Boolean(s && Object.hasOwn(sessionLabels, s.phase) && ["sip", "boats"].includes(s.feed) &&
+    ["recorded_capture", "historical_research"].includes(s.clockMode) && validCutoff(s.cutoff));
+}
+function comparableSessions(before, now) {
+  return Boolean(sameStream(before?.session, now.session) && before.session.configDigest === now.session.configDigest &&
+    before.calendarVersion === now.calendarVersion && before.discoveryVersion === now.discoveryVersion &&
+    before.samplingMode === now.samplingMode && before.universeMode === now.universeMode && before.modeledDelay === now.modeledDelay &&
+    JSON.stringify(before.policy) === JSON.stringify(now.policy) &&
+    Date.parse(before.session.cutoff) < Date.parse(now.session.cutoff) &&
+    (now.session.clockMode !== "recorded_capture" ||
+      (validCutoff(before.readable) && validCutoff(now.readable) && Date.parse(before.readable) <= Date.parse(now.readable))));
+}
 function validDay(value) {
   if (typeof value !== "string" || !dayPattern.test(value)) return false;
   const utc = new Date(value + "T00:00:00Z");
@@ -68,6 +111,8 @@ function validNote(n) {
     typeof n.at === "string" &&
     /^\d{4}-\d{2}-\d{2}T.*Z$/.test(n.at) &&
     Number.isFinite(Date.parse(n.at)) &&
+    (n.session === undefined || (validSession(n.session) && typeof n.session.securityId === "string" &&
+      securityIdPattern.test(n.session.securityId))) &&
     Object.hasOwn(choices, n.choice) &&
     Object.hasOwn(triggers, n.trigger) &&
     textFields.every((k) => typeof n[k] === "string" && n[k].length <= 3000)
@@ -76,11 +121,39 @@ function validNote(n) {
 function latestNotes(events, day) {
   const latest = new Map();
   for (const event of events
-    .filter((e) => e.day <= day)
+    .filter((e) => e.session === undefined && e.day <= day)
     .sort((a, b) => a.day.localeCompare(b.day) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id))) {
     latest.set(event.symbol + "/" + event.cik, event);
   }
   return [...latest.values()];
+}
+function viewNotes(events, data) {
+  if (!data.session) return latestNotes(events, data.day);
+  const latest = new Map();
+  for (const note of events.filter((n) => sameStream(n.session, data.session) &&
+    Date.parse(n.session.cutoff) <= Date.parse(data.session.cutoff)).sort((a, b) =>
+      Date.parse(a.session.cutoff) - Date.parse(b.session.cutoff) || a.at.localeCompare(b.at) || a.id.localeCompare(b.id))) {
+    latest.set(note.symbol + "/" + note.cik + "/" + note.session.securityId, note);
+  }
+  return [...latest.values()];
+}
+function sessionChange(before, now, from) {
+  if (!before?.cik || !before.securityId || before.cik !== now.cik || before.securityId !== now.securityId)
+    return { comparable: false };
+  const oldParts = { ...before.operating, valuation_context: before.valuation }, parts = { ...now.operating, valuation_context: now.valuation };
+  const changed = Object.fromEntries([...new Set([...Object.keys(oldParts), ...Object.keys(parts)])].sort()
+    .filter((k) => oldParts[k] !== parts[k]).map((k) => [k, [oldParts[k], parts[k]]]));
+  const filingComparable = Boolean(before.filing && now.filing), evidenceComparable = Boolean(before.financialDigest && now.financialDigest);
+  const gateStates = (record) => (record.blockers || []).map((gate) => [gate.key, gate.status]).sort();
+  return {
+    comparable: true, from, parts: changed, filingComparable,
+    newFiling: filingComparable && before.filing !== now.filing, evidenceComparable,
+    financialEvidence: evidenceComparable && before.financialDigest !== now.financialDigest,
+    grade: [before.grade, now.grade], entry: [before.entry, now.entry], action: [before.action, now.action],
+    confidence: [before.confidence, now.confidence],
+    coverage: JSON.stringify(before.coverageGaps) !== JSON.stringify(now.coverageGaps),
+    risks: JSON.stringify([before.riskCodes, gateStates(before)]) !== JSON.stringify([now.riskCodes, gateStates(now)]),
+  };
 }
 function changedPair(pair) {
   return Array.isArray(pair) && pair[0] !== pair[1];
@@ -174,7 +247,65 @@ async function assessNote(note, current, load) {
   return { note, notices, issue: [...issue] };
 }
 
-if (typeof module !== "undefined" && module.exports) module.exports = { validNote, latestNotes, assessNote };
+async function assessSessionNote(note, current, load) {
+  const result = { note, notices: new Map(), issue: [] };
+  const r = current.bySymbol.get(note.symbol);
+  if (!r || r.cik !== note.cik || r.securityId !== note.session.securityId) {
+    result.issue.push("本时段未覆盖该证券，或发行人及股份身份不一致");
+    return result;
+  }
+  if (note.digest === current.digest && note.session.cutoff === current.session.cutoff) return result;
+  const anchor = await load(note.digest);
+  if (!anchor || anchor.digest !== note.digest || anchor.day !== note.day
+      || !sameStream(anchor.session, note.session) || anchor.session.cutoff !== note.session.cutoff
+      || !comparableSessions(anchor, current)) {
+    result.issue.push("上次时段快照不在当前导出，或时点、回执、配置不可比较");
+    return result;
+  }
+  const before = anchor.bySymbol.get(note.symbol);
+  const change = sessionChange(before, r, anchor.session.cutoff);
+  if (!change.comparable) {
+    result.issue.push("上次快照的发行人或股份身份无法核验");
+    return result;
+  }
+  const currentRecord = { ...r, change };
+  for (const why of triggerEvents(note, before, currentRecord)) result.notices.set(why, current.session.cutoff);
+  const gap = coverageIssue(note, before, currentRecord);
+  if (gap) result.issue.push(gap);
+  return result;
+}
+
+function sessionComparisonLines(data) {
+  // Earlier offline exports only carried the universe mode. Unknown old
+  // projections must not be promoted into evidence of an actual publication.
+  const frozen = ["frozen_sip_dataset_pit_watchlist", "frozen_sip_dataset_approximate_watchlist"].includes(data.universeMode) ||
+    data.baselineKind === "frozen_daily";
+  const reconstructed = data.universeMode === "reconstructed_sip_archive_and_predeclared_sample" ||
+    data.baselineKind === "reconstructed_sip";
+  const baseline = frozen ? "冻结 SIP 日级数据重建榜" : reconstructed ? "SIP 迁移归档重建榜" :
+    data.baselineKind === "published" ? "当时已发布的最近正式名单" : "参考榜来源未核验";
+  const lines = ["以下为同一时点的冻结名单。名单不代表成交或回报。"];
+  if (frozen || reconstructed) lines.push("A 不是当时发布的正式榜。");
+  if (data.baselineDay) lines.push("参考交易日 " + data.baselineDay);
+  if (frozen) lines.push("只比较原池重排，不评估池外增量。");
+  const groups = data.comparisons || {};
+  const names = (items) => (items.length ? items.join("、") : "无");
+  const defs = { A: baseline, B: "只更新原池", C: "含榜外发现" };
+  for (const key of frozen ? ["A", "B"] : ["A", "B", "C"]) {
+    const members = groups[key];
+    lines.push(key + " · " + defs[key] + " · " + (Array.isArray(members)
+      ? members.length + " 只 · " + names(members) : "原归档未记录"));
+  }
+  if (!frozen && Array.isArray(groups.B) && Array.isArray(groups.C)) {
+    const b = new Set(groups.B), c = new Set(groups.C);
+    lines.push("C 对 B 换入 " + names(groups.C.filter((s) => !b.has(s))) +
+      "，换出 " + names(groups.B.filter((s) => !c.has(s))) + "。");
+  }
+  return lines;
+}
+
+if (typeof module !== "undefined" && module.exports)
+  module.exports = { validNote, latestNotes, assessNote, viewNotes, assessSessionNote, sessionChange, sessionComparisonLines };
 if (typeof document !== "undefined") startWorkbench();
 
 function startWorkbench() {
@@ -206,21 +337,30 @@ function startWorkbench() {
     personal: "我的研究",
     scenarios: "比较高级设置",
   };
-  const days = new Set([...el("day").options].map((o) => o.value));
+  const options = [...el("day").options];
+  const days = new Set(options.filter((o) => !o.dataset.phase).map((o) => o.value));
+  const sessions = new Map(options.filter((o) => o.dataset.phase && digestPattern.test(o.value) && validSession(o.dataset))
+    .map((o) => [o.value, o.dataset]));
   const cache = new Map(),
     pending = new Map();
   window.receiveResearchDay = (data) => {
-    if (data.schemaVersion !== 1 || !days.has(data.day) || !digestPattern.test(data.digest)) return;
+    if (!data || data.schemaVersion !== 1 || !digestPattern.test(data.digest) || !Array.isArray(data.records)) return;
+    const meta = sessions.get(data.digest);
+    if (data.session) {
+      if (!validDay(data.day) || !validSession(data.session) || !sameStream(data.session, meta)
+          || data.session.digest !== data.digest || data.session.configDigest !== meta.configDigest
+          || data.session.cutoff !== meta.cutoff) return;
+    } else if (!days.has(data.day)) return;
     data.bySymbol = new Map(data.records.map((r) => [r.symbol, r]));
-    cache.set(data.day, data);
+    cache.set(data.session ? data.digest : data.day, data);
   };
   function load(day) {
-    if (!days.has(day)) return Promise.resolve(null);
+    if (!days.has(day) && !sessions.has(day)) return Promise.resolve(null);
     if (cache.has(day)) return Promise.resolve(cache.get(day));
     if (pending.has(day)) return pending.get(day);
     const task = new Promise((resolve) => {
       const script = node("script");
-      script.src = "history/" + day + "/review-data.js";
+      script.src = (sessions.has(day) ? "sessions/archive/" : "history/") + day + "/review-data.js";
       const finish = () => {
         pending.delete(day);
         script.remove();
@@ -286,10 +426,10 @@ function startWorkbench() {
     el("budget").value = Number.isInteger(value) && value >= 1 && value <= 100 ? value : 5;
   }
   syncBudget();
-  const session = params.get("day") ?? el("day").value;
+  const session = params.get("snapshot") ?? params.get("day") ?? el("day").value;
   el("day").value = session;
   function urlState() {
-    const q = new URLSearchParams({ day: data.day, mode });
+    const q = new URLSearchParams(data.session ? { snapshot: data.digest, mode } : { day: data.day, mode });
     if (symbol) q.set("symbol", symbol);
     try {
       history.replaceState(null, "", "?" + q.toString());
@@ -299,6 +439,16 @@ function startWorkbench() {
   }
   const show = (value) => (value === undefined || value === null || value === "" ? "待核验" : String(value));
   const names = (list) => (list.length ? list.join("、") : "无");
+  const reviewPath = (note) => note.session ? "review.html?snapshot=" + note.digest : "review.html?day=" + note.day;
+  const archivePath = () => data.session ? "sessions/archive/" + data.digest + "/" : "history/" + data.day + "/";
+  const sessionReason = (code) => sessionReasons[code] || show(code);
+  const sessionSource = (item) => sessionLabels[item.session.phase] + " · " + item.session.feed.toUpperCase() +
+    " · 截止 " + item.session.cutoff + (item.session.clockMode === "recorded_capture"
+      ? " · 行情收齐 " + show(item.available) + " · 核验可读 " + show(item.readable)
+        + " · 实际采集落后 " + show(item.observedDelay) + " 秒"
+      : " · 历史回放，模拟延迟 " + show(item.modeledDelay) + " 秒");
+  const identityMatches = (note, record) => record?.cik === note.cik &&
+    (!note.session || note.session.securityId === record.securityId);
   const section = (parent, title) => {
     const d = node("details", undefined, parent);
     node("summary", title, d);
@@ -316,6 +466,11 @@ function startWorkbench() {
     if (!r) return;
     const b = button(s + " · " + r.judgment, () => choose(s), parent);
     b.className = "item";
+    if (data.session) {
+      node("small", (data.daily.includes(s) ? "时段榜内" : "时段榜外") + " · " +
+        sessionReason(r.reason) + " · " + (sessionOrigins[data.universe[s]?.origin] || "历史身份待核验"), b);
+      return;
+    }
     const i = data.daily.indexOf(s),
       j = data.discovery.indexOf(s);
     node(
@@ -358,6 +513,49 @@ function startWorkbench() {
       render();
     }
   }
+  function sessionView(box) {
+    node("p", sessionSource(data), box);
+    if (mode === "scenarios") {
+      for (const line of sessionComparisonLines(data)) node("p", line, box);
+      node("small", "正式日报的留存及扣分敏感性比较只在正式快照中呈现。", box);
+      return;
+    }
+    if (mode === "changes") {
+      node("p", data.previousSnapshot
+        ? "对照同源、同配置的已导出快照 " + data.previousSnapshot.session.cutoff + "。两点之间未逐窗核验。"
+        : "当前导出没有可核验的同源、同配置上期时段快照。", box);
+      if (!data.previousSnapshot) return;
+      const changed = data.records.filter(({change: c}) => c.comparable &&
+        (changedPair(c.entry) || changedPair(c.action) || changedPair(c.grade) || changedPair(c.confidence) ||
+          Object.keys(c.parts).length || c.newFiling || c.financialEvidence || c.risks || c.coverage));
+      group(box, "同一发行人与股份身份的判断变化", changed.map((r) => r.symbol));
+      const unknown = data.records.filter((r) => !r.change.comparable && data.previousSnapshot.bySymbol.has(r.symbol));
+      if (unknown.length) node("p", "两期同代码但身份或证据不可核验 " + names(unknown.map((r) => r.symbol)) + "。", box);
+      return;
+    }
+    const budget = Number(el("budget").value);
+    if (mode === "discovery") {
+      node("p", "只列当前时段最近正式榜之外的实际归档线索。未确认放量或财务未补的线索不当作入榜。", box);
+      const showLeads = (leads, parent) => {
+        for (const clue of leads) {
+          const b = button(clue.symbol + " · " + (clue.state === "confirmed" ? "已确认异动" : "研究线索") +
+             " · " + (clue.direction === "down" ? "下行" : "上行"), () => choose(clue.symbol), parent);
+          b.className = "item";
+          node("small", (sessionOrigins[data.universe[clue.symbol]?.origin] || "历史身份待核验") +
+             " · 相对 QQQ " + (Number.isFinite(clue.excess) ? (100 * clue.excess).toFixed(2) + "%" : "待核验") +
+             " · 首见截止 " + show(clue.firstCutoff), b);
+        }
+      };
+      if (!data.leads.length) node("p", "此归档无榜外异动线索。", box);
+      showLeads(data.leads.slice(0, budget), box);
+      if (data.leads.length > budget) showLeads(data.leads.slice(budget), section(box, "超出本次阅读预算"));
+      group(box, "时段 Top-" + data.cap, data.daily, true);
+    } else {
+      node("p", "时段 Top-" + data.cap + " · 已评估候选 " + data.records.length + " 只，入榜 " + data.daily.length + " 只。", box);
+      data.daily.slice(0, budget).forEach((s) => card(box, s));
+      if (data.daily.length > budget) group(box, "超出本次阅读预算", data.daily.slice(budget), true);
+    }
+  }
   function render() {
     if (!data) return;
     document
@@ -365,10 +563,14 @@ function startWorkbench() {
       .forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
     const box = el("list");
     box.replaceChildren();
-    el("view-title").textContent = phases[mode];
+    el("view-title").textContent = data.session && mode === "tracking" ? "时段跟踪" : phases[mode];
     renderAlerts();
     if (mode === "personal") {
       personal(box);
+      return;
+    }
+    if (data.session) {
+      sessionView(box);
       return;
     }
     if (mode === "scenarios") {
@@ -465,11 +667,21 @@ function startWorkbench() {
     box.replaceChildren();
     if (!symbol) {
       node("h2", "公司判断", box);
-      node("p", "选择名单中的公司，或输入代码查询整个候选池。", box);
+      node("p", data.session ? "选择股票或按代码查本时段覆盖、入榜或待补原因。" : "选择名单中的公司，或输入代码查询整个候选池。", box);
       return;
     }
     const r = data.bySymbol.get(symbol);
     node("h2", symbol + (r ? " · " + r.name : ""), box);
+    if (data.session) {
+      const u = Object.hasOwn(data.universe, symbol) ? data.universe[symbol] : null;
+      if (u) node("p", (sessionOrigins[u.origin] || "历史身份待核验") + " · " +
+        [...new Set([u.coverage, u.admission].filter(Boolean).map(sessionReason))].join(" · "), box);
+      else node("p", "本时段归档没有此代码的证据，不能据此判断是否符合策略。", box);
+      const clue = data.leads.find((c) => c.symbol === symbol);
+      if (clue) node("p", "相对 QQQ " + (Number.isFinite(clue.excess) ? (clue.excess * 100).toFixed(2) + "%" : "待核验") +
+        " · 两窗成交额 " + show(clue.dollars) + " 美元 · 首见截止 " + show(clue.firstCutoff) + " · " + show(clue.reason), box);
+      if (!r) return;
+    }
     if (!r) {
       const x = data.exclusions.find((e) => e.symbol === symbol);
       node(
@@ -503,7 +715,7 @@ function startWorkbench() {
     }
     node("p", r.judgment, box);
     const i = data.daily.indexOf(symbol);
-    node(
+    if (!data.session) node(
       "p",
       (i < 0 ? "日报外" : "日报 " + (i + 1) + "/" + data.daily.length) +
         " · 全池 #" +
@@ -530,14 +742,13 @@ function startWorkbench() {
     );
     evidenceRow(
       dl,
-      "估值 · SIP " + show(r.marketDate),
+      "估值 · " + (data.session ? data.session.feed.toUpperCase() + " " + show(r.quoteAt) : "SIP " + show(r.marketDate)),
       (change.comparable
         ? (change.parts.valuation_context
             ? delta("valuation_context", change.parts.valuation_context)
             : "估值分项未变") + " · "
         : "") +
-        "收盘 " +
-        show(r.close) +
+        (data.session ? "时段中间价 " + show(r.quote) : "收盘 " + show(r.close)) +
         "，调整口径市盈率 " +
         show(r.pe === null ? null : r.pe?.toFixed(2)) +
         " 倍"
@@ -566,7 +777,8 @@ function startWorkbench() {
     evidenceRow(dl, "确认或失效条件", r.trigger);
     node(
       "p",
-      "经营判断在新申报、财务输入修订或证据缺失时重读。估值判断在价格或盈利口径改变时重算。入场判断按下一次正式收盘门检复核。",
+      "经营判断在新申报、财务输入修订或证据缺失时重读。估值判断在价格或盈利口径改变时重算。" +
+        (data.session ? "时段入场判断以当次证据为准，正式收盘状态另查。" : "入场判断按下一次正式收盘门检复核。"),
       box
     );
     for (const gate of r.actionBlockers)
@@ -614,16 +826,17 @@ function startWorkbench() {
     );
     evidenceRow(audit, "估值口径", r.valuationBasis);
     evidenceRow(audit, "证券 CIK / 策略", show(r.cik) + " / " + data.policy.map(show).join(" · "));
+    if (data.session) evidenceRow(audit, "股份身份", r.securityId);
     evidenceRow(audit, "复核快照身份 SHA-256", data.digest);
-    evidenceRow(audit, "正式 manifest SHA-256", data.manifestDigest);
+    evidenceRow(audit, data.session ? "时段 manifest SHA-256" : "正式 manifest SHA-256", data.manifestDigest);
     evidenceRow(audit, "当期全池决策 SHA-256", data.decisionsDigest);
     if (data.detailSymbols.includes(symbol))
       link(
         "当期原始个股详报",
-        "history/" + data.day + "/detailed/" + encodeURIComponent(symbol) + ".html",
+        archivePath() + "detailed/" + encodeURIComponent(symbol) + ".html",
         box
       );
-    if (r.cik) noteForm(box, r);
+    if (r.cik && (!data.session || r.securityId)) noteForm(box, r);
     else node("p", "缺少可核实的证券身份，无法建立跨期个人记录。", box);
   }
   function saveNote(fields) {
@@ -637,6 +850,9 @@ function startWorkbench() {
       day: data.day,
       digest: data.digest,
     };
+    if (data.session)
+      n.session = { phase: data.session.phase, feed: data.session.feed, clockMode: data.session.clockMode,
+        cutoff: data.session.cutoff, securityId: fields.session?.securityId };
     if (!validNote(n)) {
       message("日期或证券身份无法核验。");
       return null;
@@ -645,7 +861,7 @@ function startWorkbench() {
     return n;
   }
   function noteForm(box, r) {
-    const previous = latestNotes(events(), data.day).find((n) => n.symbol === r.symbol && n.cik === r.cik);
+    const previous = viewNotes(events(), data).find((n) => n.symbol === r.symbol && identityMatches(n, r));
     const form = node("form", undefined, box);
     const field = node("fieldset", undefined, form);
     node("legend", previous ? "更新我的判断" : "记录判断或加入自选", field);
@@ -691,6 +907,7 @@ function startWorkbench() {
         cik: r.cik,
         choice: choice.value,
         trigger: trigger.value,
+        ...(data.session ? { session: { securityId: r.securityId } } : {}),
       };
       for (const k of textFields) n[k] = inputs[k].value.trim();
       if (["deep_dive", "wait", "reject"].includes(n.choice) && textFields.some((k) => !n[k])) {
@@ -709,6 +926,8 @@ function startWorkbench() {
   }
   function personal(box) {
     node("p", "每家公司按最后一次复核及当时的证券身份跟踪。已读且条件未变时保留在自选中。", box);
+    if (data.session)
+      node("p", "此处追踪同一时段、行情源和时钟模式。提醒只比较所保存与当前的两份快照，不推断中间何时触发。正式收盘提醒独立。", box);
     const market = assessments.filter(
       (a) =>
         a.notices.size && data.bySymbol.get(a.note.symbol)?.blockers.some((g) => g.key === "market_regime")
@@ -727,7 +946,7 @@ function startWorkbench() {
             ? "条件已触发"
             : issue.length
             ? "待核验"
-            : note.day === data.day
+            : note.digest === data.digest
             ? "本期已复核"
             : "等待中")
       );
@@ -735,7 +954,7 @@ function startWorkbench() {
       node(
         "p",
         "上次复核 " +
-          note.day +
+          (note.session ? note.session.cutoff : note.day) +
           " · CIK " +
           note.cik +
           " · " +
@@ -749,7 +968,7 @@ function startWorkbench() {
       if (note.conclusion) node("p", note.conclusion, d);
       if (note.support) node("p", "依据 " + note.support + " · 来源 " + note.source, d);
       if (note.invalidate) node("p", "失效条件 " + note.invalidate, d);
-      if (data.bySymbol.get(note.symbol)?.cik === note.cik)
+      if (identityMatches(note, data.bySymbol.get(note.symbol)))
         button("查看本期 " + note.symbol, () => choose(note.symbol), d);
       button(
         "停止跟踪，保留记录",
@@ -764,23 +983,24 @@ function startWorkbench() {
         },
         d
       );
-      if (days.has(note.day))
+      if (note.session ? sessions.has(note.digest) : days.has(note.day))
         link(
           " 打开上次快照",
-          "review.html?day=" + note.day + "&symbol=" + encodeURIComponent(note.symbol),
+          reviewPath(note) + "&symbol=" + encodeURIComponent(note.symbol),
           d
         );
     }
     if (!assessments.length)
       node("p", "截至本期没有跟踪中的证券。打开任一覆盖股票，选择“加入自选”即可开始跟踪。", box);
     const historyRows = events()
-      .filter((n) => n.day <= data.day)
+      .filter((n) => n.day <= data.day && (!data.session || !n.session ||
+        Date.parse(n.session.cutoff) <= Date.parse(data.session.cutoff)))
       .sort((a, b) => b.day.localeCompare(a.day) || b.at.localeCompare(a.at));
     const historyBox = section(box, "截至本期的记录历史（" + historyRows.length + "）");
-    for (const n of historyRows)
-      node(
+    for (const n of historyRows) {
+      const line = node(
         "p",
-        n.day +
+        (n.session ? n.session.cutoff + " · " + sessionLabels[n.session.phase] + " " + n.session.feed.toUpperCase() : n.day + " · 正式") +
           " · " +
           n.symbol +
           " · CIK " +
@@ -793,6 +1013,9 @@ function startWorkbench() {
           n.at,
         historyBox
       );
+      if (n.session ? sessions.has(n.digest) : days.has(n.day))
+        link(" 打开记录所引用的快照", reviewPath(n) + "&symbol=" + encodeURIComponent(n.symbol), line);
+    }
     const backup = section(box, "备份与恢复个人记录");
     node(
       "p",
@@ -849,7 +1072,9 @@ function startWorkbench() {
         const add = [];
         for (const n of source.events) {
           const prior = seen.get(n.id);
-          if (prior && keys.some((k) => prior[k] !== n[k])) throw new Error("同一记录 ID 的内容冲突");
+          if (prior && (keys.some((k) => prior[k] !== n[k]) ||
+            ["phase", "feed", "clockMode", "cutoff", "securityId"].some((k) => prior.session?.[k] !== n.session?.[k])))
+            throw new Error("同一记录 ID 的内容冲突");
           if (!prior) {
             seen.set(n.id, n);
             add.push(n);
@@ -966,8 +1191,9 @@ function startWorkbench() {
     const item = data;
     if (!item) return;
     const n = ++assessmentRequest;
-    const activeNotes = latestNotes(events(), item.day).filter((note) => note.choice !== "archive");
-    const results = await Promise.all(activeNotes.map((note) => assessNote(note, item, load)));
+    const activeNotes = viewNotes(events(), item).filter((note) => note.choice !== "archive");
+    const assess = item.session ? assessSessionNote : assessNote;
+    const results = await Promise.all(activeNotes.map((note) => assess(note, item, load)));
     if (n !== assessmentRequest || item !== data) return;
     assessments = results;
     render();
@@ -987,15 +1213,28 @@ function startWorkbench() {
       message("请在上方选择本机已导出的交易日，或检查 reports 目录是否完整。");
       return;
     }
+    if (item.session) {
+      const candidate = [...sessions.entries()].filter(([, s]) => sameStream(s, item.session) &&
+        s.configDigest === item.session.configDigest && Date.parse(s.cutoff) < Date.parse(item.session.cutoff))
+        .sort(([, a], [, b]) => Date.parse(b.cutoff) - Date.parse(a.cutoff))[0];
+      const previous = candidate ? await load(candidate[0]) : null;
+      if (n !== request) return;
+      item.previousSnapshot = comparableSessions(previous, item) ? previous : null;
+      for (const r of item.records) {
+        r.change = sessionChange(item.previousSnapshot?.bySymbol.get(r.symbol), r, item.previousSnapshot?.session.cutoff);
+      }
+    }
     data = item;
     assessments = [];
     message("");
     urlState();
     const links = el("source-links");
     links.replaceChildren();
-    link("原日报", "history/" + data.day + "/daily.html", links);
-    links.append(" · ");
-    link("原周报", "history/" + data.day + "/weekly.html", links);
+    link("原日报", archivePath() + "daily.html", links);
+    if (!data.session || data.weeklyAvailable) {
+      links.append(" · ");
+      link("原周报", archivePath() + "weekly.html", links);
+    }
     render();
     detail();
     await refreshAssessments();

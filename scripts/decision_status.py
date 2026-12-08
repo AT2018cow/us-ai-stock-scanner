@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ai_value_scanner.reporting.publication import format_list_status, latest_list_status
+from ai_value_scanner.session_operations import BENIGN_STATES, session_operation_status
 
 
 def main() -> int:
@@ -14,7 +15,25 @@ def main() -> int:
     parser.add_argument("--snapshot-root", type=Path, default=Path("outputs/decisions"))
     parser.add_argument("--style", choices=("production", "risk_off"), default="production")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--session-root", type=Path, help="Read an isolated operation root instead of official decisions")
+    parser.add_argument("--session-feed", choices=("sip", "boats"), default="sip")
     args = parser.parse_args()
+    if args.session_root is not None:
+        try:
+            state = session_operation_status(args.session_root, args.session_root / "reports", args.session_feed)
+        except (OSError, ValueError, KeyError) as exc:
+            state = {"status": "invalid", "error_type": type(exc).__name__}
+        if args.json:
+            print(json.dumps(state, ensure_ascii=False, indent=2))
+        else:
+            print(f"时段研究 {args.session_feed.upper()} · {state['status']}")
+            if current := state.get("last_published"):
+                print(f"上次成功 · {current['cutoff_utc']} · {current['first_readable_at_utc'] or '首次发布未留时钟'}")
+                print(args.session_root / "reports" / current["snapshot"] / "daily.html")
+            if attempt := state.get("last_attempt"):
+                print(f"最近尝试 · {attempt['requested_asof_utc']} · {attempt['stage']}"
+                      f" · {attempt.get('error_type', '未记录异常')}")
+        return int(state["status"] not in BENIGN_STATES | {"not_started"})
     status = latest_list_status(args.snapshot_root, args.style, datetime.now(timezone.utc))
     if args.json:
         print(json.dumps(status, ensure_ascii=False, indent=2))

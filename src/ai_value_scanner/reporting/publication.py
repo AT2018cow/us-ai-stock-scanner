@@ -24,6 +24,12 @@ def read_latest_publication(
     root: Path, style: str, *, require_sip: bool = True, now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     pointer = json.loads((root / f"latest_{style}.json").read_text(encoding="utf-8"))
+    return _validate_publication_identity(root, style, pointer, require_sip=require_sip, now_utc=now_utc)
+
+
+def _validate_publication_identity(
+    root: Path, style: str, pointer: dict, *, require_sip: bool, now_utc: datetime | None,
+) -> dict[str, Any]:
     if not isinstance(pointer, dict):
         raise ValueError("latest pointer must be a JSON object")
     day = date.fromisoformat(str(pointer.get("decision_date")))
@@ -75,6 +81,48 @@ def read_latest_publication(
         "config_fingerprint": manifest.get("config_fingerprint"),
         "report_renderer_revision": manifest.get("report_renderer_revision"),
     }
+
+
+def read_publication_asof(root: Path, style: str, *, asof: datetime) -> dict[str, Any]:
+    """Use the latest verifiable SIP snapshot actually readable by the cutoff."""
+    if asof.utcoffset() is None:
+        raise ValueError("historical publication lookup requires a timezone")
+    candidates = []
+    latest = root / f"latest_{style}.json"
+    if latest.is_file():
+        try:
+            candidates.append(json.loads(latest.read_bytes()))
+        except ValueError:
+            pass
+    for path in (root / "publication_attempts" / style / "formal").glob("*.json"):
+        try:
+            receipt = json.loads(path.read_bytes())
+            if (receipt["mode"] == "formal" and receipt["strategy_style"] == style
+                    and receipt["status"] == "published"
+                    and receipt["published_session"] == receipt["publication"]["decision_date"]):
+                candidates.append(receipt["publication"])
+        except (OSError, TypeError, KeyError, ValueError):
+            continue
+    eligible = []
+    for pointer in candidates:
+        try:
+            published = _publication_time(pointer["first_readable_at_utc"])
+            day = date.fromisoformat(pointer["decision_date"])
+            identity = (day, published, pointer["manifest_sha256"])
+            if published <= asof and isinstance(identity[2], str) and pointer.get("decisions_sha256"):
+                # Distinct receipts can claim the same time and manifest.
+                # Validate each candidate before discarding such duplicates.
+                eligible.append((identity, pointer))
+        except (KeyError, TypeError, ValueError):
+            continue
+    for _, pointer in sorted(eligible, key=lambda item: item[0], reverse=True):
+        try:
+            return _validate_publication_identity(
+                root, style, pointer, require_sip=True, now_utc=asof,
+            )
+        except (OSError, TypeError, KeyError, ValueError):
+            continue
+    raise FileNotFoundError("no verified publication receipt before the decision cutoff")
 
 
 def validate_publication_reports(archive: Path, manifest: dict, *, require_sip: bool) -> None:

@@ -382,6 +382,7 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Frozen snapshot directory; defaults to latest_production.json.",
     )
+    parser.add_argument("--session-snapshot", type=Path, help="Read a validated session research report")
     parser.add_argument(
         "--snapshot-root",
         default=str(DEFAULT_SNAPSHOT_ROOT),
@@ -406,12 +407,26 @@ def _parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.max_quote_age_sec <= 0 or args.max_quote_skew_sec <= 0:
         parser.error("quote limits must be positive")
+    if args.session_snapshot and args.snapshot_dir:
+        parser.error("select one snapshot source")
     return args
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    load_dotenv(REPO_ROOT / ".env")
     args = _parse_args(argv)
+    if args.session_snapshot:
+        from ai_value_scanner.reporting.session import read_session_report
+        result = read_session_report(args.session_snapshot)
+        if args.output_dir:
+            output = Path(args.output_dir)
+            output.mkdir(parents=True, exist_ok=True)
+            with (output / "daily.html").open("xb") as file:
+                file.write(result)
+            print(output / "daily.html")
+        else:
+            print(args.session_snapshot / "daily.html")
+        return 0
+    load_dotenv(REPO_ROOT / ".env")
     snapshot_root = Path(args.snapshot_root)
     snapshot_dir = (
         Path(args.snapshot_dir)

@@ -96,20 +96,26 @@ def _short_confirmation(decision: StockDecision) -> bool | None:
 def build_medium_reviews(
     decisions: Sequence[StockDecision], profiles: Mapping[str, Mapping], benchmark: Mapping,
     groups_by_cik: Mapping[str, str], *, session: str, classification_asof: str, classification_source: str,
+    peer_issuers: Mapping[str, str] | None = None,
+    peer_profiles: Mapping[str, Mapping] | None = None,
 ) -> dict[str, dict]:
     """Freeze actual metric values with portfolio-independent peer counts.
 
     A peer is one company, selected by the first symbol with a valid matched
     return within its share classes. All classes of the target are excluded.
+    A caller with an independently frozen reference universe may supply it
+    separately from the decisions being rendered, with separately validated
+    profiles so a reused symbol never supplies its prior issuer's price history.
     """
     issuers = {decision.symbol: issuer_cik(decision.provenance.get("cik")) for decision in decisions}
     groups: dict[str, dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
-    for symbol, cik in sorted(issuers.items()):
+    for symbol, cik in sorted((issuers if peer_issuers is None else peer_issuers).items()):
         group = groups_by_cik.get(cik)
         if group:
             groups[group][cik].append(symbol)
 
     benchmark_returns = benchmark.get("windows", {})
+    observed_peers = profiles if peer_profiles is None else peer_profiles
     summaries = {}
     for decision in decisions:
         symbol = decision.symbol
@@ -124,7 +130,7 @@ def build_medium_reviews(
             effective: list[tuple[str, str, float]] = []
             for cik, classes in sorted(candidates.items()):
                 for name in classes:
-                    peer = profiles.get(name, {}).get("windows", {}).get(horizon)
+                    peer = observed_peers.get(name, {}).get("windows", {}).get(horizon)
                     if _matching_values(peer, qqq):
                         effective.append((cik, name, peer["return"]))
                         break

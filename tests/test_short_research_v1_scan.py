@@ -295,6 +295,11 @@ def _run_scan(
         patch_scanner("apply_research_assessment", _fake_research_assessment)
         patch_scanner("apply_low_value_research_gate", lambda frame, cfg: frame)
         patch_scanner("apply_group_caps", lambda frame, *args, **kwargs: frame)
+        from ai_value_scanner.strategy import topics as topic_policy
+        stack.enter_context(patch.object(topic_policy, "score_and_rank", _fake_score_rank))
+        stack.enter_context(patch.object(topic_policy, "apply_research_assessment", _fake_research_assessment))
+        stack.enter_context(patch.object(topic_policy, "apply_low_value_research_gate", lambda frame, cfg: frame))
+        stack.enter_context(patch.object(topic_policy, "apply_group_caps", lambda frame, *args, **kwargs: frame))
         patch_scanner("apply_triage_labels", _fake_triage)
         patch_scanner("datetime", _FixedDateTime)
         if short_failure:

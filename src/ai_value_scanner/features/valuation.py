@@ -99,3 +99,20 @@ def safe_divide(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
     valid = den.notna() & (den != 0) & num.notna()
     out.loc[valid] = num.loc[valid] / den.loc[valid]
     return out
+
+
+def compute_current_valuation(frame: pd.DataFrame, *, adjusted: bool) -> dict[str, pd.Series]:
+    """Value the same financial evidence at the caller's observed price."""
+    market_cap = frame["price"] * frame["shares_outstanding"]
+    enterprise = market_cap + frame["total_debt"].fillna(0) - frame["cash_and_equivalents"].fillna(0)
+    earnings = frame["adjusted_net_income" if adjusted else "net_income"]
+    ebit = frame["adjusted_ebit" if adjusted else "ebit"]
+    return {
+        "market_cap": market_cap,
+        "enterprise_value": enterprise,
+        "ps": safe_divide(market_cap, frame["revenue"]),
+        "pe": safe_divide(market_cap, earnings),
+        "ev_to_ebit": safe_divide(enterprise, ebit),
+        "fcf_yield": safe_divide(frame["free_cash_flow"], market_cap),
+        "net_margin": safe_divide(earnings, frame["revenue"]),
+    }

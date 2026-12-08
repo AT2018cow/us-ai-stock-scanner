@@ -274,7 +274,7 @@ def stock_decision_to_dict(decision: StockDecision) -> dict[str, Any]:
     }
 
 
-def stock_decision_from_dict(payload: Mapping[str, Any]) -> StockDecision:
+def stock_decision_from_dict(payload: Mapping[str, Any], *, session_completed_day: str | None = None) -> StockDecision:
     schema_version = str(payload["schema_version"])
     if schema_version != DECISION_SCHEMA_VERSION:
         raise ValueError(
@@ -291,15 +291,24 @@ def stock_decision_from_dict(payload: Mapping[str, Any]) -> StockDecision:
 
     previous_action = payload.get("previous_action_state")
     swing_review = payload.get("swing_review")
+    review_day = str(payload["decision_date"])
+    if session_completed_day is not None:
+        # Only the caller with verified session market/availability evidence
+        # supplies this anchor. Default readers still enforce the formal day.
+        provenance = payload.get("provenance")
+        if (not isinstance(provenance, Mapping) or provenance.get("market_data_mode") != "session_research"
+                or provenance.get("regular_history_through") != session_completed_day or session_completed_day > review_day):
+            raise ValueError("session decision does not match its completed regular-session anchor")
+        review_day = session_completed_day
     if swing_review is not None:
         from ai_value_scanner.swing.setups import validate_close_context
 
-        validate_close_context(swing_review, str(payload["decision_date"]))
+        validate_close_context(swing_review, review_day)
     medium_review = payload.get("medium_review")
     if medium_review is not None:
         from .medium_term import validate_medium_review
 
-        validate_medium_review(medium_review, str(payload["decision_date"]))
+        validate_medium_review(medium_review, review_day)
     return StockDecision(
         schema_version=schema_version,
         symbol=str(payload["symbol"]),
@@ -387,11 +396,11 @@ def stock_decision_to_json(decision: StockDecision, *, indent: int | None = None
     )
 
 
-def stock_decision_from_json(payload: str) -> StockDecision:
+def stock_decision_from_json(payload: str, *, session_completed_day: str | None = None) -> StockDecision:
     decoded = json.loads(payload)
     if not isinstance(decoded, Mapping):
         raise TypeError("StockDecision JSON must decode to an object")
-    return stock_decision_from_dict(decoded)
+    return stock_decision_from_dict(decoded, session_completed_day=session_completed_day)
 
 
 def stock_decisions_to_jsonl(decisions: Iterable[StockDecision]) -> str:
@@ -399,14 +408,14 @@ def stock_decisions_to_jsonl(decisions: Iterable[StockDecision]) -> str:
     return "\n".join(lines) + ("\n" if lines else "")
 
 
-def stock_decisions_from_jsonl(payload: str) -> tuple[StockDecision, ...]:
+def stock_decisions_from_jsonl(payload: str, *, session_completed_day: str | None = None) -> tuple[StockDecision, ...]:
     decisions: list[StockDecision] = []
     for line_number, raw_line in enumerate(payload.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
         try:
-            decisions.append(stock_decision_from_json(line))
+            decisions.append(stock_decision_from_json(line, session_completed_day=session_completed_day))
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError(f"invalid StockDecision JSONL line {line_number}: {exc}") from exc
     return tuple(decisions)

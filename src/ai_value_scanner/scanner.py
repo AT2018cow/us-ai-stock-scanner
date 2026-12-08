@@ -102,6 +102,7 @@ from ai_value_scanner.features.price import (
     price_history_percentile_from_closes,
 )
 from ai_value_scanner.features.valuation import (
+    compute_current_valuation,
     compute_historical_valuation_percentile,
     lookup_close_on_or_before,
     lookup_value_on_or_before,
@@ -151,6 +152,7 @@ from ai_value_scanner.strategy.selection import (
     dedupe_symbol_by_best_channel,
     drop_symbols,
 )
+from ai_value_scanner.strategy.topics import merge_topic_channels, rank_research_pool, rank_topic_channel, resolve_topic_top_n
 from ai_value_scanner.decision import (
     DEFAULT_ATTENTION_CAP,
     build_source_list_membership,
@@ -1089,7 +1091,7 @@ class AlpacaClient:
 
     def get_corporate_action_splits(
         self, symbols: list[str], start_iso: str, end_iso: str | None = None,
-        *, invalid_events: dict[str, list[str]] | None = None,
+        *, invalid_events: dict[str, list[str]] | None = None, strict_response: bool = False,
     ) -> dict[str, list[tuple[str, float]]]:
         """Authoritative forward/reverse split events: {symbol: [(ex_date, price_mult)]}.
 
@@ -1104,6 +1106,7 @@ class AlpacaClient:
         requested = {str(symbol).upper() for symbol in symbols}
         events: dict[str, list[tuple[str, float]]] = {}
         page_token: str | None = None
+        seen_tokens: set[str] = set()
         while True:
             params: dict[str, Any] = {
                 "symbols": ",".join(sorted(requested)),
@@ -1119,6 +1122,12 @@ class AlpacaClient:
                 params["page_token"] = page_token
             resp = self._get(url, params=params)
             payload = resp.json()
+            if strict_response and (
+                not isinstance(payload, dict) or not isinstance(payload.get("corporate_actions"), dict)
+                or any(not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows)
+                       for rows in payload["corporate_actions"].values())
+            ):
+                raise ValueError("invalid split action response")
             actions = payload.get("corporate_actions", {}) or {}
             for item in list(actions.get("forward_splits") or []) + list(actions.get("reverse_splits") or []):
                 sym = str(item.get("symbol") or "").upper()
@@ -1138,6 +1147,10 @@ class AlpacaClient:
                 else:
                     events.setdefault(sym, []).append((known_date, mult))
             page_token = payload.get("next_page_token")
+            if strict_response and page_token is not None:
+                if not isinstance(page_token, str) or not page_token or page_token in seen_tokens:
+                    raise ValueError("invalid split action pagination")
+                seen_tokens.add(page_token)
             if not page_token:
                 break
         for sym in events:
@@ -3601,6 +3614,18 @@ def load_one_fundamental(
 
     submissions = sec.get_submissions(cik)
     companyfacts = sec.get_companyfacts(cik)
+    result = compute_one_fundamental(
+        symbol, cik, config, submissions, companyfacts,
+        strict_fallback=force_refresh_parsed,
+    )
+    return _store_parsed_fundamental_result(sec, cik, config, result, strict=force_refresh_parsed)
+
+
+def compute_one_fundamental(
+    symbol: str, cik: str, config: ScanConfig, submissions: dict, companyfacts: dict, *,
+    allow_edgartools_fallback: bool = True, strict_fallback: bool = False,
+) -> dict[str, Any]:
+    """Shared financial reconstruction for live SEC and filtered replay inputs."""
     # L0 SEC payload is captured BEFORE any EdgarTools patch; this is
     # canonical parsed JSON rather than on-wire response bytes.
     try:
@@ -3630,14 +3655,14 @@ def load_one_fundamental(
     fallback_status = "not_needed"
     fallback_used = False
     fallback_fact_count = 0
-    if initially_covered is False:
+    if initially_covered is False and allow_edgartools_fallback:
         fallback = fetch_usd_10q_companyfacts_patch(
             periodic_filing=latest_periodic,
             allowed_tags=EDGARTOOLS_FALLBACK_ALLOWED_TAGS,
             core_tag_groups=EDGARTOOLS_FALLBACK_CORE_TAG_GROUPS,
         )
         fallback_status = fallback.status
-        if force_refresh_parsed and (
+        if strict_fallback and (
             fallback_status == "identity_missing"
             or (fallback_status == "fetch_failed" and fallback.error != "filing_not_found")
             or (fallback_status in {"xbrl_unavailable", "facts_unavailable"} and fallback.error)
@@ -4158,6 +4183,12 @@ def load_one_fundamental(
         "ai_disclosure_keyword_hits": ai_disclosure_keyword_hits,
         "ai_backlog_signal": ai_backlog_signal,
     }
+    return result
+
+
+def _store_parsed_fundamental_result(
+    sec: SecClient, cik: str, config: ScanConfig, result: dict[str, Any], *, strict: bool,
+) -> dict[str, Any]:
     # Write the parsed result for the next run / scheduled refresher.
     # Only write when the raw submissions cache also exists: unit tests with
     # fake clients don't write raw caches, and their parsed results must not
@@ -4176,15 +4207,15 @@ def load_one_fundamental(
                 and (latest_accession is None or facts_covered == latest_accession)
             )
             fallback_covered = bool(
-                fallback_used
-                and fundamental_facts_cover_latest_periodic is True
+                result["fundamental_edgartools_fallback_used"]
+                and result["fundamental_facts_cover_latest_periodic"] is True
                 and latest_accession is not None
-                and latest_accession == latest_periodic_accession
+                and latest_accession == result["fundamental_latest_periodic_accession"]
             )
             pending_terminal_checked = bool(
                 not facts_ready
                 and not fallback_covered
-                and fallback_status in _TERMINAL_PENDING_FALLBACK_STATUSES
+                and result["fundamental_edgartools_fallback_status"] in _TERMINAL_PENDING_FALLBACK_STATUSES
             )
             # Persist parsed_fund when:
             # 1) raw companyfacts covers the latest periodic filing (facts_ready), OR
@@ -4215,12 +4246,12 @@ def load_one_fundamental(
                     submissions_content_sha=_file_sha256(subs_cache),
                     edgartools_fallback_used=fallback_covered,
                     pending_checked_status=(
-                        fallback_status if pending_terminal_checked else None
+                        result["fundamental_edgartools_fallback_status"] if pending_terminal_checked else None
                     ),
                 )
                 _atomic_write_json(parsed_path, cache_payload)
         except Exception:
-            if force_refresh_parsed:
+            if strict:
                 raise
     return result
 
@@ -4732,13 +4763,6 @@ def run_scan_with_status(
     allow_existing_decision_snapshot: bool = False,
     freshness_now_utc: datetime | None = None,
 ) -> ScanRunStatus:
-    def resolve_top_n(value: Any, fallback: int) -> int:
-        try:
-            resolved = int(value)
-        except (TypeError, ValueError):
-            resolved = int(fallback)
-        return max(1, resolved)
-
     started_at = datetime.now(timezone.utc)
     eod_session = None
     if config.official_market_mode == 'sip_eod':
@@ -5086,18 +5110,11 @@ def run_scan_with_status(
         "pe_hist_observation_count",
     ]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
-    df["market_cap"] = df["price"] * df["shares_outstanding"]
-    df["enterprise_value"] = df["market_cap"] + df["total_debt"].fillna(0) - df["cash_and_equivalents"].fillna(0)
-    earnings_col = "adjusted_net_income" if config.use_adjusted_quality_metrics else "net_income"
-    ebit_col = "adjusted_ebit" if config.use_adjusted_quality_metrics else "ebit"
     earnings_yoy_col = (
         "adjusted_net_income_yoy" if config.use_adjusted_quality_metrics else "net_income_yoy"
     )
-    df["ps"] = safe_divide(df["market_cap"], df["revenue"])
-    df["pe"] = safe_divide(df["market_cap"], df[earnings_col])
-    df["ev_to_ebit"] = safe_divide(df["enterprise_value"], df[ebit_col])
-    df["fcf_yield"] = safe_divide(df["free_cash_flow"], df["market_cap"])
-    df["net_margin"] = safe_divide(df[earnings_col], df["revenue"])
+    for name, values in compute_current_valuation(df, adjusted=config.use_adjusted_quality_metrics).items():
+        df[name] = values
     ps_hist_values: list[float | None] = []
     pe_hist_values: list[float | None] = []
     ps_hist_obs: list[int] = []
@@ -5186,9 +5203,9 @@ def run_scan_with_status(
     for name, values in peer_features.items():
         df[name] = values
 
-    top_n_low_value = resolve_top_n(config.top_n_per_channel_low_value, 10)
-    top_n_trend = resolve_top_n(config.top_n_per_channel_trend, 10)
-    top_n_momentum = resolve_top_n(config.top_n_per_channel_momentum, 10)
+    top_n_low_value = resolve_topic_top_n(config.top_n_per_channel_low_value)
+    top_n_trend = resolve_topic_top_n(config.top_n_per_channel_trend)
+    top_n_momentum = resolve_topic_top_n(config.top_n_per_channel_momentum)
     channel_profiles = config.channel_profiles or {"core_ai": {}}
     log_status(started_at, "INFO", "[5/6] Applying watchlist attributes.")
     df = df.merge(watchlist_scores, on="symbol", how="left")
@@ -5403,41 +5420,20 @@ def run_scan_with_status(
         log_status(started_at, "INFO", f"  Diagnostics: {diag_file}")
         log_status(started_at, "INFO", f"  First-fail: {fail_file}")
 
-        ranked = score_and_rank(
-            filtered,
-            cp["score_weights"],
-            config.score_winsor_lower_q,
-            config.score_winsor_upper_q,
-            config.score_penalty_overvaluation,
-            config.score_penalty_deterioration,
-            config.pe_cash_backing_haircut,
+        ranked, before_gate, after_gate = rank_topic_channel(
+            filtered, cp["score_weights"], config, topic="low_value", channel=channel_name, limit=top_n_low_value,
         )
-        ranked = apply_research_assessment(ranked, "low_value")
-        pre_research_gate_count = len(ranked)
-        ranked = apply_low_value_research_gate(ranked, config)
         log_status(
             started_at,
             "INFO",
-            f"  Low-Value research gate: {pre_research_gate_count} => {len(ranked)}",
+            f"  Low-Value research gate: {before_gate} => {after_gate}",
         )
-        ranked = apply_group_caps(
-            ranked,
-            config.max_per_sector_per_list,
-            config.max_per_watchlist_etf_source_per_list,
-        ).head(top_n_low_value)
-        ranked["channel"] = channel_name
         ranked_frames.append(ranked)
         filtered_counts[channel_name] = len(filtered)
         log_status(started_at, "INFO", f"  Filtered candidates: {len(filtered)}")
 
-    non_empty_ranked_frames = [frame for frame in ranked_frames if not frame.empty]
-    ranked = (
-        pd.concat(non_empty_ranked_frames, ignore_index=True)
-        if non_empty_ranked_frames
-        else pd.DataFrame(columns=df.columns.tolist() + ["channel", "composite_score"])
-    )
+    ranked, removed, _ = merge_topic_channels(ranked_frames, df.columns, config)
     if config.enforce_unique_symbol_per_list:
-        ranked, removed = dedupe_symbol_by_best_channel(ranked)
         log_status(started_at, "INFO", f"Low-Value channel-overlap dedupe removed: {removed}")
 
     out_path = paths["ranked_csv"]
@@ -5659,36 +5655,18 @@ def run_scan_with_status(
     for channel_name, channel_profile in channel_profiles.items():
         trend_steps, trend_weights = build_industry_trend_steps(config, channel_name, channel_profile)
         trend_filtered, _ = apply_scored_or_hard_filters(df, trend_steps, channel_name, config)
-        trend_ranked = score_and_rank(
-            trend_filtered,
-            trend_weights,
-            config.score_winsor_lower_q,
-            config.score_winsor_upper_q,
-            config.score_penalty_overvaluation,
-            config.score_penalty_deterioration,
-            config.pe_cash_backing_haircut,
+        trend_ranked, _, _ = rank_topic_channel(
+            trend_filtered, trend_weights, config, topic="industry_trend", channel=channel_name, limit=top_n_trend,
         )
-        trend_ranked = apply_group_caps(
-            trend_ranked,
-            config.max_per_sector_per_list,
-            config.max_per_watchlist_etf_source_per_list,
-        ).head(top_n_trend)
-        trend_ranked["channel"] = channel_name
         trend_frames.append(trend_ranked)
 
-    non_empty_trend_frames = [frame for frame in trend_frames if not frame.empty]
-    industry_trend = (
-        pd.concat(non_empty_trend_frames, ignore_index=True)
-        if non_empty_trend_frames
-        else pd.DataFrame(columns=df.columns.tolist() + ["channel", "composite_score"])
+    industry_trend, removed, cross_removed = merge_topic_channels(
+        trend_frames, df.columns, config, previous_symbols=set(ranked["symbol"].dropna().astype(str)),
     )
     if config.enforce_unique_symbol_per_list:
-        industry_trend, removed = dedupe_symbol_by_best_channel(industry_trend)
         log_status(started_at, "INFO", f"Industry-Trend channel-overlap dedupe removed: {removed}")
     if config.enforce_unique_symbol_across_lists:
-        low_symbols = set(ranked["symbol"].dropna().astype(str).tolist())
-        industry_trend, removed = drop_symbols(industry_trend, low_symbols)
-        log_status(started_at, "INFO", f"Industry-Trend cross-list dedupe removed: {removed}")
+        log_status(started_at, "INFO", f"Industry-Trend cross-list dedupe removed: {cross_removed}")
     industry_trend["triage_label"] = "trend"
     industry_trend = apply_research_assessment(industry_trend, "industry_trend")
     industry_trend = attach_channel_membership_columns(industry_trend)
@@ -5717,38 +5695,19 @@ def run_scan_with_status(
     for channel_name, channel_profile in channel_profiles.items():
         momentum_steps, momentum_weights = build_momentum_steps(config, channel_name, channel_profile)
         momentum_filtered, _ = apply_scored_or_hard_filters(df, momentum_steps, channel_name, config)
-        momentum_ranked = score_and_rank(
-            momentum_filtered,
-            momentum_weights,
-            config.score_winsor_lower_q,
-            config.score_winsor_upper_q,
-            config.score_penalty_overvaluation,
-            config.score_penalty_deterioration,
-            config.pe_cash_backing_haircut,
+        momentum_ranked, _, _ = rank_topic_channel(
+            momentum_filtered, momentum_weights, config, topic="momentum", channel=channel_name, limit=top_n_momentum,
         )
-        momentum_ranked = apply_group_caps(
-            momentum_ranked,
-            config.max_per_sector_per_list,
-            config.max_per_watchlist_etf_source_per_list,
-        ).head(top_n_momentum)
-        momentum_ranked["channel"] = channel_name
         momentum_frames.append(momentum_ranked)
 
-    non_empty_momentum_frames = [frame for frame in momentum_frames if not frame.empty]
-    momentum = (
-        pd.concat(non_empty_momentum_frames, ignore_index=True)
-        if non_empty_momentum_frames
-        else pd.DataFrame(columns=df.columns.tolist() + ["channel", "composite_score"])
+    prior_symbols = set(ranked["symbol"].dropna().astype(str)) | set(industry_trend["symbol"].dropna().astype(str))
+    momentum, removed, cross_removed = merge_topic_channels(
+        momentum_frames, df.columns, config, previous_symbols=prior_symbols,
     )
     if config.enforce_unique_symbol_per_list:
-        momentum, removed = dedupe_symbol_by_best_channel(momentum)
         log_status(started_at, "INFO", f"Momentum channel-overlap dedupe removed: {removed}")
     if config.enforce_unique_symbol_across_lists:
-        prior_symbols = set(ranked["symbol"].dropna().astype(str).tolist()) | set(
-            industry_trend["symbol"].dropna().astype(str).tolist()
-        )
-        momentum, removed = drop_symbols(momentum, prior_symbols)
-        log_status(started_at, "INFO", f"Momentum cross-list dedupe removed: {removed}")
+        log_status(started_at, "INFO", f"Momentum cross-list dedupe removed: {cross_removed}")
     momentum["triage_label"] = "momentum"
     momentum = apply_research_assessment(momentum, "momentum")
     momentum = attach_channel_membership_columns(momentum)
@@ -5774,48 +5733,8 @@ def run_scan_with_status(
 
     # Build a wider research pool from the watchlist universe after price/liquidity
     # and data enrichment. This is intentionally not a buy list.
-    research_pool = df.copy()
-    if "channel" not in research_pool.columns:
-        research_pool["channel"] = ""
-
-    def infer_research_channel(row: pd.Series) -> str:
-        bucket = str(row.get("watchlist_bucket", "") or "")
-        for channel_name in channel_profiles.keys():
-            if channel_name in bucket:
-                return channel_name
-        return str(row.get("channel", "") or "")
-
-    if not research_pool.empty:
-        research_pool["channel"] = research_pool.apply(infer_research_channel, axis=1)
-        research_pool["triage_label"] = "research_pool"
-        research_pool = apply_research_assessment(research_pool, "research_pool")
-        research_pool["composite_score"] = pd.to_numeric(
-            research_pool["research_score"], errors="coerce"
-        )
-        research_pool = research_pool[
-            (pd.to_numeric(research_pool["research_score"], errors="coerce").fillna(-np.inf) >= config.research_pool_min_score)
-            & (research_pool["research_priority"].astype(str) != "avoid_for_now")
-        ].copy()
-        research_pool = apply_group_caps(
-            research_pool,
-            config.max_per_sector_per_list,
-            config.max_per_watchlist_etf_source_per_list,
-        )
-        priority_order = {
-            "research_now": 0,
-            "watch_for_pullback": 1,
-            "left_side_watch": 2,
-            "theme_only": 3,
-            "avoid_for_now": 4,
-        }
-        research_pool["_research_priority_rank"] = (
-            research_pool["research_priority"].map(priority_order).fillna(9).astype(int)
-        )
-        research_pool = research_pool.sort_values(
-            ["_research_priority_rank", "research_score", "ai_link_score"],
-            ascending=[True, False, False],
-        ).head(max(1, int(config.research_pool_top_n)))
-        research_pool = research_pool.drop(columns=["_research_priority_rank"], errors="ignore")
+    if not df.empty:
+        research_pool = rank_research_pool(df, config, channel_profiles)
         research_pool = attach_channel_membership_columns(research_pool)
     else:
         research_pool = pd.DataFrame(columns=cols + ["triage_label"])
@@ -6725,6 +6644,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Write a side-by-side <style>_shadow_v2 snapshot (policy=v2, layout=v2) alongside the primary v1 snapshot.",
     )
+    parser.add_argument("--market-session", choices=("auto",),
+                        help="Infer the session from frozen market evidence and publish a research report.")
+    parser.add_argument("--session-market-evidence", type=Path)
+    parser.add_argument("--session-cross-section", type=Path)
+    parser.add_argument("--session-output-root", type=Path)
+    parser.add_argument("--session-delay-seconds", type=int, default=900)
+    parser.add_argument("--session-capture-clock", action="store_true",
+                        help="Use sealed per-shard market receive times instead of a modeled delay")
+    parser.add_argument("--session-revision-reason", help="Permit a new same-cutoff publication with a recorded reason")
     return parser
 
 
@@ -6743,6 +6671,29 @@ def main() -> None:
             config.enable_short_research = False
     if args.enable_v2_shadow:
         config.enable_v2_shadow = True
+    if args.market_session:
+        if args.session_market_evidence is None or args.session_cross_section is None:
+            parser.error("session research requires --session-market-evidence and --session-cross-section")
+        if any((args.output, args.diagnostics_output, args.network_report_output, args.report_output,
+                args.decision_output_root, args.max_symbols is not None, args.enable_v2_shadow)):
+            parser.error("session research uses its own output root and the frozen input universe")
+        from ai_value_scanner.session_selection import build_session_selection
+        from ai_value_scanner.reporting.session import write_session_report
+        from ai_value_scanner.research.session_baseline import session_config_sha256
+        selected = build_session_selection(
+            args.session_market_evidence, args.session_cross_section, config,
+            delay_seconds=args.session_delay_seconds, cap=args.decision_attention_cap,
+            capture_clock=args.session_capture_clock,
+        )
+        config_sha = session_config_sha256(config)
+        print(write_session_report(
+            args.session_output_root or Path(config.output_dir) / "session_decisions",
+            selected, config_sha256=config_sha, revision_reason=args.session_revision_reason,
+        ))
+        return
+    if any((args.session_market_evidence, args.session_cross_section, args.session_output_root,
+            args.session_capture_clock, args.session_revision_reason is not None)):
+        parser.error("session input and output options require --market-session")
 
     started_at = datetime.now(timezone.utc)
     try:

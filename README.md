@@ -1377,6 +1377,21 @@ python scripts/intraday_watch.py --poll 300 --save
 
 运行命令、配置和字段解释见 [中短线选股与复核手册](docs/swing_trading_user_guide.md)。
 
+### 13.25 美股四时段发现与冻结回放（研究）
+
+正式收盘名单仍使用完成交易的 SIP 日线。下面的独立入口读取冻结的行情、财务及证券身份证据，不改变正式名单或调度。模式 `auto` 由证据的时点识别时段，不表示自动在线下载。
+
+```bash
+.venv/bin/python run_scan.py --config configs/config.production.json --market-session auto \
+  --session-market-evidence /path/to/market.json --session-cross-section /path/to/inputs.json \
+  --session-output-root outputs/session_decisions
+.venv/bin/python scripts/intraday_watch.py --scope discovery --session-root outputs/session_decisions
+```
+
+输出含时段 Top-15、相同决策的详报、波段复核和覆盖缺口。既有首页可选 `scripts/export_reading_reports.py --session-root outputs/session_decisions` 加入已校验的时段报告、榜外发现和个人复核。笔记绑定原快照，时段提醒与正式提醒分开。省略该选项即可恢复正式首页视图。 [运行与恢复手册](docs/us_equities_23h_operations.md) · [四时段实施检查点](docs/agent_specs/us_equities_23h_progress_20261207.md)
+
+四时段功能是可选研究功能，不要求修改原正式命令或启用定时任务。已有盘前、常规盘和夜盘的同一时段内发布证据。盘后目前只验证了真实行情的事后读取至报告。不要将这些小样解读为全市场实时覆盖或稳定收益增量。[研究版交接](docs/agent_specs/us_equities_23h_handoff_20261207.md) · [v2.1.0 发布说明](docs/releases/v2.1.0.md)
+
 ## 14. 说明与限制
 
 - 本轮修改与使用影响：[统一使用说明](docs/changes_and_usage_20261106.md)（正式SIP的时间窗口、IEX监控、缓存/旧快照、研究结果与交付范围）。

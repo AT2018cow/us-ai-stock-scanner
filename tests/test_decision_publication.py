@@ -21,7 +21,7 @@ from bs4 import BeautifulSoup
 
 from ai_value_scanner.decision import build_stock_decisions
 from ai_value_scanner.market_data import official_eod_window, sip_publication_window
-from ai_value_scanner.reporting.publication import latest_list_status, write_publication_attempt
+from ai_value_scanner.reporting.publication import latest_list_status, read_publication_asof, write_publication_attempt
 from ai_value_scanner.reporting.reader import _body, export_reading_reports
 from ai_value_scanner.reporting.snapshot import load_snapshot_decisions, write_decision_snapshot
 from ai_value_scanner.scanner import write_latest_decision_pointer
@@ -85,6 +85,48 @@ class PublicationTests(unittest.TestCase):
                 self.assertEqual(self._status(when)["status"], "current")
         self.assertEqual(self._status("2026-11-27T18:19:59")["status"], "awaiting_sip")
         self.assertEqual(self._status("2026-11-27T18:20:00")["status"], "overdue")
+
+    def test_historical_lookup_uses_only_valid_formal_receipts_visible_by_cutoff(self):
+        directory = self.root / "publication_attempts" / "production" / "formal"
+        directory.mkdir(parents=True)
+        for day in ("2026-11-23", "2026-11-24", "2026-11-25"):
+            self._snapshot(day)
+            self.scanner_clock.now.return_value = clock(f"{day}T23:05:00")
+            pointer = json.loads(self._publish(day).read_bytes())
+            if day == "2026-11-24":
+                pointer["manifest_sha256"] = "invalid"
+            (directory / f"{day}.json").write_text(json.dumps({
+                "mode": "formal", "status": "published", "strategy_style": "production", "published_session": day,
+                "publication": pointer, "exit_code": 1,
+            }))
+        (directory / "malformed.json").write_text("[]")
+        self.assertEqual(read_publication_asof(
+            self.root, "production", asof=clock("2026-11-25T12:00:00"),
+        )["decision_date"], "2026-11-23")
+        self.assertEqual(read_publication_asof(
+            self.root, "production", asof=clock("2026-11-25T23:05:00"),
+        )["decision_date"], "2026-11-25")
+        with self.assertRaisesRegex(FileNotFoundError, "no verified publication"):
+            read_publication_asof(self.root, "production", asof=clock("2026-11-23T23:04:59"))
+
+    def test_duplicate_receipt_cannot_hide_a_valid_formal_pointer_or_vice_versa(self):
+        day = "2026-11-23"
+        self._snapshot(day)
+        latest = self._publish(day)
+        valid = json.loads(latest.read_bytes())
+        broken = {**valid, "action_list_md": "wrong/action_list.md"}
+        directory = self.root / "publication_attempts" / "production" / "formal"
+        directory.mkdir(parents=True)
+        receipt = directory / "duplicate.json"
+        asof = clock(f"{day}T23:05:00")
+        for live, archived in ((valid, broken), (broken, valid)):
+            with self.subTest(live_valid=live is valid):
+                latest.write_text(json.dumps(live))
+                receipt.write_text(json.dumps({"mode": "formal", "status": "published", "strategy_style": "production",
+                                               "published_session": day, "publication": archived}))
+                actual = read_publication_asof(self.root, "production", asof=asof)
+                self.assertEqual(actual["action_list_md"], valid["action_list_md"])
+                self.assertEqual(actual["manifest_sha256"], valid["manifest_sha256"])
 
     def test_calendar_dst_and_utc_rollover(self):
         for when, expected, phase in (
@@ -359,6 +401,94 @@ class PublicationTests(unittest.TestCase):
                         self.assertIsNotNone(doc.find(id=ref.fragment))
         export_reading_reports(self.root)
         self.assertEqual(index.read_text(), home)
+
+    def test_session_workbench_exports_exact_source_and_keeps_older_notes_addressable(self):
+        from ai_value_scanner.config import load_config
+        from ai_value_scanner.reporting.session import write_session_report
+        from ai_value_scanner.reporting.session_review import load_session_review
+        from ai_value_scanner.session_selection import build_session_selection
+        from test_session_selection import CONFIG, write_inputs
+
+        self._snapshot("2026-11-20")
+        self._publish("2026-11-20")
+        market, dataset = write_inputs(self.root)
+        selection = build_session_selection(market, dataset, load_config(str(CONFIG)), delay_seconds=900)
+        root = self.root / "research"
+        first = write_session_report(root, selection, config_sha256="a" * 64)
+        digest = sha256((first / "run_manifest.json").read_bytes()).hexdigest()
+        index = export_reading_reports(self.root, session_root=root)
+        self.assertIn(f"review.html?snapshot={digest}", index.read_text())
+        archive = index.parent / "sessions" / "archive" / digest
+
+        def payload(folder):
+            source = (folder / "review-data.js").read_text()
+            return json.loads(source.removeprefix("window.receiveResearchDay(").removesuffix(");\n"))
+
+        r = payload(archive)
+        self.assertEqual(r["digest"], digest)
+        self.assertEqual(r["session"]["phase"], "overnight")
+        self.assertEqual(r["session"]["clockMode"], "historical_research")
+        self.assertIsNone(r["readable"])
+        self.assertEqual(r["universe"]["LATE"]["coverage"], "financial_evidence_pending")
+        self.assertIn("LATE", {d["symbol"] for d in r["leads"]})
+        self.assertEqual(r["comparisons"]["C"], r["daily"])
+        lead = next(d for d in r["records"] if d["symbol"] == "LEAD")
+        self.assertEqual(lead["securityId"], "issuer-share-class:LEAD")
+        self.assertIsNotNone(lead["quote"])
+        self.assertEqual((archive / "detailed" / "LEAD.html").read_bytes(),
+                         (first / "detailed" / "LEAD.html").read_bytes())
+
+        # Older frozen replays did not export lifecycle or cover rows that
+        # had historical quotes but did not reach enrichment.
+        legacy = self.root / "legacy-session"
+        legacy.mkdir()
+        mf = json.loads((first / "run_manifest.json").read_bytes())
+        mf["files_sha256"].pop("trigger_history.json")
+        mf.pop("official_comparison_members")
+        mf.pop("repriced_comparison_members")
+        for name in ("market.json", "coverage.json"):
+            doc = json.loads((first / name).read_bytes())
+            if name == "market.json":
+                doc.pop("available_at_utc")
+            else:
+                doc["coverage"].pop("LATE")
+                doc["coverage"]["ZZZ"] = doc["admission"]["ZZZ"] = "session_quote_unavailable"
+            raw = json.dumps(doc).encode()
+            (legacy / name).write_bytes(raw)
+            mf["files_sha256"][name] = sha256(raw).hexdigest()
+        (legacy / "decisions.jsonl").write_bytes((first / "decisions.jsonl").read_bytes())
+        (legacy / "run_manifest.json").write_text(json.dumps(mf))
+        old, _ = load_session_review(root, legacy, mf)
+        self.assertEqual(old["universe"]["LATE"]["coverage"], "market_only")
+        self.assertEqual(old["universe"]["ZZZ"], {
+            "coverage": "not_in_session_scope", "archivedCoverage": "session_quote_unavailable",
+            "admission": "not_in_session_scope", "origin": None,
+        })
+        self.assertIsNone(old["comparisons"]["A"])
+        self.assertIsNone(old["comparisons"]["B"])
+        self.assertIsNone(next(row for row in old["leads"] if row["symbol"] == "LATE")["firstCutoff"])
+
+        second = write_session_report(root, selection, config_sha256="b" * 64, revision_reason="new archive")
+        second_digest = sha256((second / "run_manifest.json").read_bytes()).hexdigest()
+        self.assertNotEqual(second_digest, digest)
+        export_reading_reports(self.root, session_root=root)
+        self.assertIn(f"review.html?snapshot={second_digest}", index.read_text())
+        self.assertEqual(payload(archive)["digest"], digest)
+        options = BeautifulSoup(index.with_name("review.html").read_text(), "html.parser").select("#day option")
+        self.assertEqual({o["value"] for o in options}, {"2026-11-20", digest, second_digest})
+
+        (second / "coverage.json").write_text("{}")
+        with self.assertLogs("ai_value_scanner.reporting.reader", level="WARNING") as log:
+            export_reading_reports(self.root, session_root=root)
+        self.assertIn("session review checksum mismatch", "\n".join(log.output))
+        home = index.read_text()
+        self.assertIn("最近发布 · 2026-11-20", home)
+        self.assertIn("sessions/overnight.html", home)
+        self.assertNotIn(f"review.html?snapshot={second_digest}", home)
+        export_reading_reports(self.root)
+        self.assertNotIn("分时段研究", index.read_text())
+        self.assertNotIn('data-phase="overnight"', index.with_name("review.html").read_text())
+        self.assertEqual(payload(archive)["digest"], digest)
 
     def test_inline_details_keep_jump_targets_local_and_sanitize_source_markup(self):
         report = _body(

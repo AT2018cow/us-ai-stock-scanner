@@ -31,13 +31,14 @@ def judgment(d: StockDecision, *, prior_action: ActionState | None = None) -> st
         state = ACTION_LABELS[prior_action.value] + " → " + state
     blockers, legs = entry_explanation(d)
     clues = []
+    price_label = "时段中间价" if d.provenance.get("market_data_mode") == "session_research" else "收盘价"
     for g in blockers:
         observed = g["observed"]
         if g["key"] == "sma50_band" and isinstance(observed, (float, int)):
             band = re.fullmatch(r"([\d.]+)x-([\d.]+)x", g["target"])
             if band:
                 low, high = (float(v) for v in band.groups())
-                clues.append(f"收盘价偏离 50 日均线 {observed - 1:+.3%}，就绪区间 {low - 1:+.1%} 至 {high - 1:+.1%}")
+                clues.append(f"{price_label}偏离 50 日均线 {observed - 1:+.3%}，就绪区间 {low - 1:+.1%} 至 {high - 1:+.1%}")
                 continue
         if g["key"] == "market_regime" and legs:
             for leg in legs:

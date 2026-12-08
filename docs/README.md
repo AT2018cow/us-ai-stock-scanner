@@ -6,6 +6,10 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [美股 23 小时选股、报告与回测实施方案](agent_specs/us_equities_23h_implementation_and_validation_20261207.md) · [研究版交接](agent_specs/us_equities_23h_handoff_20261207.md) · [运行与恢复手册](us_equities_23h_operations.md) · [实施进度与复现证据](agent_specs/us_equities_23h_progress_20261207.md)。涵盖四个交易时段的全市场新股发现、时点 Top-15、下行研究、报告及按行情源区分的历史验证。
+- [v2.1.0 发布说明](releases/v2.1.0.md) — 四时段研究功能、升级兼容性、已验证范围和发布前修复。
+- [v2.1.0 发版前专项代码审查](code_review_20261208/README.md) — 四项 P2、两项 P3 的复现证据与修复回归。
+
 - [七项改进 Goal](review_workflow_goal_20261202.md) · [使用与验收](review_workflow_acceptance_20261202.md) · [研究依据及逐日对照](review_workflow_proposal_20261202.md)。涵盖默认入口、报告阅读、判断归因、发现视图、个人研究和高级比较。
 
 - [中短线人工交易辅助实施与验收方案](agent_specs/swing_trading_implementation_and_validation_20261124.md) — 六个改进与五项能力的交付映射、代码入口、测试、冻结回放及前瞻验收。

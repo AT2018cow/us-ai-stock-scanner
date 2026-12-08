@@ -700,7 +700,7 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--snapshot-root", default=str(DEFAULT_SNAPSHOT_ROOT))
     parser.add_argument("--snapshot-dir", default=None)
     parser.add_argument(
-        "--scope", choices=("report", "top", "attention", "all"), default="report"
+        "--scope", choices=("report", "top", "attention", "all", "discovery"), default="report"
     )
     parser.add_argument(
         "--symbols", default="",
@@ -718,16 +718,54 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--max-quote-skew-sec", type=int, default=defaults.max_skew_seconds)
     parser.add_argument("--save", action="store_true")
     parser.add_argument("--out", default=None)
+    parser.add_argument("--discovery-evidence", type=Path, help="Replay a frozen session sample as JSON")
+    parser.add_argument("--discovery-price-basis", type=Path, help="Verified share-basis evidence for the sample")
+    parser.add_argument("--discovery-delay-seconds", type=int, default=900)
+    parser.add_argument("--session-root", type=Path, default=REPO_ROOT / "outputs" / "session_decisions")
     args = parser.parse_args(argv)
     if args.max_quote_age_sec <= 0 or args.max_quote_skew_sec <= 0 or args.chunk_size < 0:
         parser.error("quote limits must be positive and chunk size cannot be negative")
+    if args.discovery_delay_seconds < 0:
+        parser.error("discovery delay cannot be negative")
+    if args.discovery_price_basis and not args.discovery_evidence:
+        parser.error("--discovery-price-basis requires --discovery-evidence")
+    if args.discovery_evidence and (args.poll or args.save or args.out):
+        parser.error("frozen discovery writes one JSON result to stdout")
+    if args.scope == "discovery" and (args.save or args.out):
+        parser.error("published discovery is read-only")
     return args
 
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    if args.discovery_evidence:
+        from ai_value_scanner.session_replay import replay_discovery
+        print(json.dumps(replay_discovery(
+            args.discovery_evidence, delay_seconds=args.discovery_delay_seconds,
+            price_basis_path=args.discovery_price_basis,
+        ), ensure_ascii=False, allow_nan=False, indent=2))
+        return 0
     while True:
-        run_once(args)
+        if args.scope == "discovery":
+            from ai_value_scanner.reporting.session import latest_session_research
+
+            def warn_pointer(path, exc):
+                print(f"[discovery] Ignoring invalid pointer {path.name}: {exc}", file=sys.stderr, flush=True)
+
+            try:
+                snapshot, manifest = latest_session_research(args.session_root, on_invalid=warn_pointer)
+            except FileNotFoundError as exc:
+                print(f"[discovery] {exc}", flush=True)
+                if args.poll <= 0:
+                    return 1
+            else:
+                context = "captured discovery" if manifest.get("clock_mode") == "recorded_capture" else "historical discovery"
+                print(f"[{context}] {manifest['trade_date']} {manifest['phase']} "
+                      f"{manifest['feed']} cutoff={manifest['cutoff_utc']} · {snapshot / 'daily.html'}",
+                      flush=True)
+                print("Top:", ", ".join(manifest["shortlist"]) or "none", flush=True)
+        else:
+            run_once(args)
         if args.poll <= 0:
             return 0
         time.sleep(args.poll)
