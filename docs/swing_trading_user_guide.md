@@ -12,11 +12,33 @@
 
 报告文件布局见[阅读目录说明](../outputs/reports/README.md)，快照、缓存和研究数据的用途见[输出目录说明](../outputs/README.md)。
 
-首次部署或升级时在仓库根目录执行 `.venv/bin/python -m pip install -e .`。将以下生产命令交给现有定时任务，在美股收盘至少 20 分钟后运行。之后读者只需打开首页。
+### 正式榜、时段发现和历史回放怎么选
+
+| 你要做什么 | 从哪里开始 | 用哪套规则 |
+| --- | --- | --- |
+| 看每天的正式 Top-15 | 打开原首页的「阅读日报」。也可在「发现新机会」看正式榜上新晋优先复核股。 | 正式收盘选股默认是 MVP v2。 |
+| 找夜盘、盘前等时段的新异动 | [保存一次采集设置](us_equities_23h_operations.md#保存一次设置平时打开原首页)，用 `.venv/bin/python scripts/run_session_operation.py --enable` 运行一次采集，再从原首页看「时段发现」。需要连续更新时，[单独设置时段定时任务](us_equities_23h_operations.md#可选的窄范围定时示例)。 | 四时段采集使用发现规则 v1。 |
+| 用历史数据研究开场跳空 | [显式启用 v2 回放](us_equities_23h_operations.md#归档和首次触发复算)，直接打开本次回放生成的 `daily.html`。要查回放状态，用 `decision_status.py --session-root <本次回放根> --json` 查看 `historical_replays`。 | 四时段发现规则 v2，专用于离线回放。 |
+
+采用自动选报告功能的版本会读取 `outputs/session-settings.json`。首页按美东交易日历切换时段状态，时段报告在采集、生成并核验可读后更新。正式日榜、周榜仍通过原首页阅读。v2 回放的结果保存在它自己的输出目录。
+
+### 每日正式扫描怎么定时
+
+已经定时生成收盘报告的用户，升级后可继续使用下方命令和原调度时间，只需满足收盘后的等待要求。首次安装或升级时，在仓库根目录执行 `.venv/bin/python -m pip install -e .`。定时任务从仓库根目录运行，使用该仓库的 `.venv/bin/python`。每日任务先做 SEC 财报预热，再用完整的收盘 SIP 日线做全量选股，最后更新正式快照和阅读首页。
 
 ```bash
-.venv/bin/python scripts/run_daily_cron.py
+.venv/bin/python scripts/run_daily_cron.py --config configs/config.production.json
 ```
+
+将任务安排在当日美股常规盘实际收盘至少 20 分钟后，并给生成报告留出时间。例如，cron 按 `Asia/Singapore` 解释时间时，可设为星期二至星期六上午 11 点，覆盖美东星期一至星期五的收盘。使用以下示例时，把路径换成实际安装目录。
+
+```cron
+0 11 * * 2-6 cd /srv/us-ai-stock-scanner && .venv/bin/python scripts/run_daily_cron.py --config configs/config.production.json
+```
+
+跑完后打开 `outputs/reports/index.html`。维护者可用 `.venv/bin/python scripts/decision_status.py --style production` 确认交易日和发布状态。`--limit` 和 `--skip-scan` 留给试跑和单独预热，正式任务使用上面的标准命令。
+
+时段研究使用独立的采集任务和设置。只看收盘后的正式报告时，定时器只需要调用 `run_daily_cron.py`。如果另行配置了 `outputs/session-settings.json`，正式扫描更新首页时也会展示时段研究区，时段报告的更新由独立的采集任务负责。 [四时段采集配置](us_equities_23h_operations.md#保存一次设置平时打开原首页)
 
 首次升级若希望把已有生产 SIP 归档也放上首页，可一次执行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。使用独立 `--decision-output-root` 时，对导出命令传入相同路径的 `--snapshot-root`。根目录名为 `decisions` 时，阅读目录位于同级的 `reports/`，其他名称则位于该根目录内的 `reports/`。
 
@@ -125,9 +147,11 @@
 
 时段报告把已取得可靠时点行情的股票重新评估，也单列池外异动线索。先看表首的行情源、截止、已评分数和正式榜覆盖，再看动作与详报。BOATS 是单一 ATS，不能用来代替交易所夜盘的 SIP 结果。固定时点历史样本与实际延迟采集会分别标注。报价或量能历史不足时，报告可能留下研究线索或空名单，不代表全市场没有异动。
 
-研究模式需要显式启用。只使用正式日榜、周榜和原 IEX 监控，无需改变任何命令。已有研究报告时，直接打开对应快照的 `daily.html`，或用 `scripts/intraday_watch.py --scope discovery --session-root <时段报告根>` 查看最近发现。手动采集的报告根是运行目录下的 `reports/`，冻结输入回放则使用 `--session-output-root` 指定的目录。深色 HTML 可单文件发送，详情不依赖网页服务器。正式榜、正式榜龄和自己的笔记不会随这份时段研究改变。[运行与恢复手册](us_equities_23h_operations.md)
+首次把研究设置保存到 `outputs/session-settings.json` 后，仍从 `outputs/reports/index.html` 打开报告。首页会按美东交易日历选择当前时段；等待首窗、第二窗或报告核验时会显示状态，同时标明最近一份有效时段报告的截止和可读时间。正式日榜、周榜仍有独立入口。采集用 `scripts/run_session_operation.py --enable` 启动。深色 `daily.html` 仍可单文件分享。 [首次配置和运行](us_equities_23h_operations.md#保存一次设置平时打开原首页)
 
-带 `--session-root` 导出网站后，可从首页打开「时段复核」和「时段发现」。输入代码能查本次为何入榜或未评分。「比较高级设置」看最近正式榜、原池时段重排、加入新发现后的冻结名单。可以照常保存判断、自选和备份；回看打开的是笔记所引用的时段快照。时段提醒和正式提醒分开，只在两次快照的行情源、时段、配置及证券身份可比时提示已观察到的变化。
+历史 v2 回放打开该次生成的 `daily.html`，或通过 `decision_status.py --json` 查看 `historical_replays`。其中「首窗待确认」只是当时的观察状态，等到第二窗核对后才评估准入。常规首页推荐使用实际发布回执；v2 回放可在它自己的目录中复核。 [回放命令](us_equities_23h_operations.md#归档和首次触发复算)
+
+从首页打开「时段复核」或「时段发现」，输入代码能查本次为何入榜或未评分。「比较高级设置」看最近正式榜、原池时段重排、加入新发现后的冻结名单。可以照常保存判断、自选和备份；回看打开的是笔记所引用的时段快照。时段提醒和正式提醒分开，只在两次快照的行情源、时段、配置及证券身份可比时提示已观察到的变化。
 
 比较页会标明 A 是实际已发布的名单，还是从 SIP 归档或冻结日级数据重建的参考榜。仅支持原池 A/B 对照的历史范围不显示 C 或换入换出，不能据此评价池外发现。
 

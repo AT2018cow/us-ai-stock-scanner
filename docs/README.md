@@ -6,7 +6,9 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [美股四时段选股能力补齐 Goal 与历史验收方案](agent_specs/us_equities_23h_historical_gap_closure_20261208.md) · [实施与历史验收记录](agent_specs/us_equities_23h_historical_gap_acceptance_20261208.md) — 涵盖开场跳空、分时段门槛、行业与走势、覆盖和池外 Top-15 净贡献。
 - [美股 23 小时选股、报告与回测实施方案](agent_specs/us_equities_23h_implementation_and_validation_20261207.md) · [研究版交接](agent_specs/us_equities_23h_handoff_20261207.md) · [运行与恢复手册](us_equities_23h_operations.md) · [实施进度与复现证据](agent_specs/us_equities_23h_progress_20261207.md)。涵盖四个交易时段的全市场新股发现、时点 Top-15、下行研究、报告及按行情源区分的历史验证。
+- [v2.2.0 发布说明](releases/v2.2.0.md) — 首页自动推荐、一次保存采集参数、开场跳空回放和升级用法。
 - [v2.1.0 发布说明](releases/v2.1.0.md) — 四时段研究功能、升级兼容性、已验证范围和发布前修复。
 - [v2.1.0 发版前专项代码审查](code_review_20261208/README.md) — 四项 P2、两项 P3 的复现证据与修复回归。
 

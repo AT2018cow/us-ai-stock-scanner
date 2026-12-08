@@ -49,23 +49,34 @@ ROOT = Path(__file__).resolve().parents[1]
 ALPACA_DATA = "https://data.alpaca.markets"
 
 
-def quote_backed_names(market: dict) -> set[str]:
-    """Do not prefetch fundamentals for names that cannot use this report clock."""
+def quote_backed_names(market: dict, *, all_windows: bool = False, require_benchmark: bool = True) -> set[str]:
+    """Find names with a synchronized two-sided quote in the requested window(s)."""
     cutoff = _time(market["history"]["end"])
-    quotes = {}
+    by_window = {}
+    window = timedelta(minutes=5)
     for symbol, rows in market["quotes"].items():
-        within = [(stamp, raw) for raw in rows if cutoff - QUOTE_MAX_AGE <= (stamp := _time(raw["t"])) < cutoff]
-        if not within:
-            continue
-        stamp, raw = max(within, key=lambda item: item[0])
-        data = (raw.get(field) for field in ("bp", "ap", "bs", "as"))
-        bid, ask, bid_size, ask_size = data
-        if (all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x < float("inf")
-                for x in (bid, ask, bid_size, ask_size)) and bid <= ask):
-            quotes[symbol] = stamp
-    if "QQQ" not in quotes:
+        for raw in rows:
+            stamp = _time(raw["t"])
+            if stamp >= cutoff or (not all_windows and stamp < cutoff - QUOTE_MAX_AGE):
+                continue
+            edge = cutoff - ((cutoff - stamp - timedelta(microseconds=1)) // window) * window
+            if edge - stamp > QUOTE_MAX_AGE:
+                continue
+            quotes = by_window.setdefault(edge, {})
+            if symbol not in quotes or stamp > quotes[symbol][0]:
+                quotes[symbol] = stamp, raw
+
+    def valid(row):
+        bid, ask, bid_size, ask_size = (row.get(field) for field in ("bp", "ap", "bs", "as"))
+        return (all(isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x < float("inf")
+                    for x in (bid, ask, bid_size, ask_size)) and bid <= ask)
+
+    names = {symbol for quotes in by_window.values() if "QQQ" in quotes and valid(quotes["QQQ"][1])
+             for symbol, (stamp, row) in quotes.items()
+             if valid(row) and abs(stamp - quotes["QQQ"][0]) <= BENCHMARK_MAX_SKEW}
+    if require_benchmark and "QQQ" not in names:
         raise ValueError("no current two-sided benchmark quote")
-    return {symbol for symbol, stamp in quotes.items() if abs(stamp - quotes["QQQ"]) <= BENCHMARK_MAX_SKEW}
+    return names
 
 
 def main() -> int:
@@ -83,7 +94,7 @@ def main() -> int:
     parser.add_argument("--delay-seconds", type=int, default=900)
     parser.add_argument("--capture-clock", action="store_true", help="Use the archive's recorded receive clock")
     parser.add_argument("--quote-backed-only", action="store_true",
-                        help="In recorded captures, only enrich stocks with a synchronous two-sided quote")
+                        help="Only enrich stocks with synchronous two-sided quotes")
     parser.add_argument("--allow-partial-filings", action="store_true",
                         help="Record individual SEC failures without dropping the other resolved issuers")
     parser.add_argument("--sec-workers", type=int, help="SEC filing workers under one request cap (default live SIP 4, otherwise 1)")
@@ -93,12 +104,13 @@ def main() -> int:
         parser.error("output must be a new file outside the official decisions tree")
     if args.delay_seconds < 0:
         parser.error("delay cannot be negative")
-    if args.quote_backed_only and not args.capture_clock:
-        parser.error("--quote-backed-only requires recorded capture time")
     if args.enrichment_cache_root and (not args.capture_clock or not args.universe):
         parser.error("source reuse requires recorded capture time and a frozen listed universe")
     source_cache = SessionEvidenceCache(args.enrichment_cache_root) if args.enrichment_cache_root else None
-    market_raw, market = load_market_archive(args.market_evidence, tail_windows=1 if args.quote_backed_only else None)
+    historical_price_scope = args.quote_backed_only and not args.capture_clock
+    market_raw, market = load_market_archive(
+        args.market_evidence, tail_windows=1 if args.quote_backed_only and not historical_price_scope else None,
+    )
     raw_history = market["history"]
     try:
         sec_workers = sec_worker_count(args.sec_workers, live_sip=args.quote_backed_only and raw_history["feed"] == "sip")
@@ -206,8 +218,11 @@ def main() -> int:
     if set(tickers) != set(names):
         parser.error("the frozen SEC map must identify every requested issuer")
     day = raw_history["trade_date_at_start"]
-    priced = quote_backed_names(market) if args.quote_backed_only else set(names) | {"QQQ"}
+    priced = (quote_backed_names(market, require_benchmark=not historical_price_scope)
+              if args.quote_backed_only else set(names) | {"QQQ"})
     benchmark = [*sorted(set(names) & priced), "QQQ"]
+    split_scope = sorted(set(benchmark) | (set(names) & quote_backed_names(
+        market, all_windows=True, require_benchmark=False))) if historical_price_scope else benchmark
     closed_through = latest_completed_session(min(cutoff, historical_available - SIP_PUBLICATION_DELAY))
     available_close = session_close_utc(closed_through) + SIP_PUBLICATION_DELAY
     config = load_config(args.config)
@@ -250,8 +265,11 @@ def main() -> int:
         inputs["scope_plan_sha256"] = plan_digest
     inputs.update(volume_inputs)
     if args.quote_backed_only:
-        inputs["enrichment_scope"] = {"mode": "quote_backed_only", "requested_symbols": len(names),
-                                      "price_supported": len(benchmark) - 1}
+        inputs["enrichment_scope"] = {
+            "mode": "quote_backed_only", "requested_symbols": len(names), "price_supported": len(benchmark) - 1,
+            **({"clock_basis": "historical_delay_model", "price_basis_scope": "all_studied_windows",
+                "split_checked_symbols": len(split_scope) - 1} if historical_price_scope else {}),
+        }
     if config.review_watchlist_csv:
         try:
             followed, digest = load_followed_securities(Path(config.review_watchlist_csv), asof=historical_available)
@@ -296,7 +314,8 @@ def main() -> int:
             client.daily_end_iso = session_close_utc(closed_through).isoformat()
             client.eod_session = closed_through
             return read_price_observations(
-                client, names=benchmark, securities=inputs["universe"]["symbols"], start=start,
+                client, names=benchmark, split_only_names=[name for name in split_scope if name not in priced and name != "QQQ"],
+                securities=inputs["universe"]["symbols"], start=start,
                 closed_through=closed_through, split_end=now.date().isoformat(), cutoff=historical_available,
                 cache=price_cache,
             )
@@ -315,15 +334,16 @@ def main() -> int:
     if source_cache is not None and price_cache is not source_cache:
         for source, counts in price_cache.stats.items():
             source_cache.stats[source].update(counts)
-    for symbol in benchmark:
+    for symbol in split_scope:
         known_splits = [(ex, factor) for ex, factor in splits[symbol].payload if ex < day]
         # A split effective in this trading session needs dated price-basis
         # evidence on both sides of the transition.
         if invalid.get(symbol) or any(ex == day for ex, _ in splits[symbol].payload):
             continue
         inputs["daily_history"][symbol] = {
-            "source": "Alpaca raw SIP reconstruction", "available_at_utc": available_close.isoformat(),
-            "feed": "sip", "bars": daily[symbol].payload, "splits": known_splits,
+            "source": "Alpaca raw SIP reconstruction" if symbol in daily else "Alpaca split reconstruction",
+            "available_at_utc": available_close.isoformat(),
+            "feed": "sip", "bars": daily[symbol].payload if symbol in daily else [], "splits": known_splits,
             **({"provider_observations": {"daily": daily[symbol].provenance(),
                                           "splits": splits[symbol].provenance()}} if source_cache else {}),
         }

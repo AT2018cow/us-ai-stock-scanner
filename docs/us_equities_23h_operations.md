@@ -1,23 +1,51 @@
 # 四时段研究运行与恢复
 
-本入口现用于隔离研究。正式 SIP 收盘名单、已有 IEX 盘中预览和个人离线笔记仍沿用原方式。行情源、时点和覆盖以每份报告为准。建立研究目录不会自动安装调度或启用全市场轮询。
+每日正式 SIP 收盘名单由 [`run_daily_cron.py`](swing_trading_user_guide.md#每日正式扫描怎么定时) 按日生成。需要夜盘、盘前等时段的新报告时，单独用 `run_session_operation.py --enable` 采集，规则默认是 v1。连续采集和全市场范围均可按需启用。v2 开场跳空用于离线回放，结果从本次回放目录查看。各份报告会标明行情源、时点和覆盖范围。
 
 ## 看哪一份名单
 
 | 需要 | 打开 |
 | --- | --- |
 | 正式日榜、周榜和历史复核 | 现有正式首页和 `scripts/decision_status.py` |
+| 让首页自动推荐当前时段的报告 | 配置下文的 `outputs/session-settings.json` 后，打开原来的 `outputs/reports/index.html` |
 | 查看四时段的最近发现 | `scripts/intraday_watch.py --scope discovery --session-root outputs/session_operations/reports` |
 | 检查任务及上次成功 | `scripts/decision_status.py --session-root outputs/session_operations --json` |
+| 查看 v2 离线回放 | 打开回放自己的 `daily.html`，或用 `decision_status.py --session-root <本次回放根> --json` 查看 `historical_replays` |
 | 发到聊天组件 | 对应时段快照的 `daily.html` 或 `weekly.html` |
 | 核对单票为什么没出现 | 同一快照的 `coverage.json`、`market.json` 和该票已生成的 `detailed/` |
 
 时段报告同时写行情截止和可见时钟。历史模式显示模拟延迟，延迟采集显示实际行情收齐时间。两者均不是实时交易指令。榜外异动证据与下行选股相互独立。无同行、无借券或无最新财务时，报告不补成合格。
 
-## 从已冻结输入生成报告
+## 保存一次设置，平时打开原首页
+
+在项目根目录下创建 `outputs/session-settings.json`。`universe` 指向你已冻结的证券底单 JSON，路径相对于设置文件。初次准备底单可在目标时段开场前运行 `.venv/bin/python scripts/freeze_session_universe.py --output-dir outputs/session-universes/pilot-001`，输入该目录下的 `universe.json`。这个例子采集两只股票和 QQQ，按 15 分钟更新时段报告。
+
+```json
+{
+  "universe": "session-universes/pilot-001/universe.json",
+  "symbols": ["MSFT", "WMT"],
+  "feed": "sip",
+  "delay_minutes": 20,
+  "refresh_minutes": 15
+}
+```
+
+```bash
+.venv/bin/python scripts/export_reading_reports.py
+.venv/bin/python scripts/run_session_operation.py --enable
+```
+
+第一条可先生成带时段状态的首页，已有正式 SIP 归档即可。第二条执行一次有界采集。首次运行如果只采到首窗或还在补齐前面的窗口，首页会继续等候下一次采集。新时段报告通过发布回读后会一并刷新首页。正式扫描生成的首页也会读取同一份设置。需要连续更新时，可采用本页下方的五分钟轮询示例，由程序处理美东交易日历、行情延迟和刷新频率。`refresh_minutes` 默认为 5，须为五分钟的整数倍。15 分钟刷新仍封存每个五分钟分片，并保留首窗、第二窗和最后一个截点。任务因中断落后可临时加 `--max-windows`，继续补齐旧截面。
+
+首页先显示所配置行情源的当前时段。等首窗、第二窗或发布核验时，仍可打开最近一份带真实可读回执的报告，它的时段和时间会明确标出。正式日报、周报和个人复核在同一首页。通过浏览器时钟切换时段状态，报告内容更新至最近一次导出。JavaScript 关闭时显示导出时的状态。保存的副本超过七天会提示时段日历待更新。
+
+`root` 可指定独立运行目录，默认同级 `session_operations/`。如需复用冻结的量能目录索引，用 `volume_history` 指定。要采集全底单，显式以 `"all_symbols": true` 替换 `symbols`。BOATS 以 `"feed": "boats"` 独立配置。原有显式参数命令继续可用，也可用 `--settings /path/to/session-settings.json` 运行一份临时配置。首页跟随固定位置的正式设置文件。行情源、底单、范围和延迟影响采集身份，在运行中的时段更换这些设置应使用独立根。
+
+## 从已冻结输入生成 v1 报告
 
 ```bash
 .venv/bin/python run_scan.py --config configs/config.production.json --market-session auto \
+  --session-discovery-version v1 \
   --session-market-evidence /path/to/market.json \
   --session-cross-section /path/to/cross-section.json \
   --session-output-root outputs/session_decisions
@@ -37,7 +65,7 @@
 
 时段复核的 URL 绑定完整 manifest 的 SHA-256；打开更晚的报告不会把旧笔记的证据链接改指最新截面。每次导出读的是指定研究根的各时段指针，已导出的旧时段保留。较早的归档未保存首见时点或 A/B 对照时，页面显示待核验或未记录。「比较高级设置」在时段模式展示归档 A/B/C 名单及 B/C 换入换出，只是同一时点的名单比较。收益需走下面的纸面结算。
 
-时段笔记与正式笔记使用同一浏览器存储和同一份备份。正式提醒走原来的正式链路；时段提醒只比较同一时段、来源、时钟模式、配置、发行人与股份身份的两份证据。不从两个端点猜测中间何时触发。缺可比快照或实际可读回执时明确显示待核验。跟踪、停止跟踪、历史记录和备份都只影响本机，不改变扫描或正式榜龄。省去 `--session-root` 可以隐藏时段入口，已经留存的时段快照和本机笔记不会被删除。单独发送的深色日报仍无需脚本或其他文件，复核工作台则需要完整目录和 JavaScript。
+时段笔记与正式笔记使用同一浏览器存储和同一份备份。正式提醒走原来的正式链路；时段提醒只比较同一时段、来源、时钟模式、配置、发行人与股份身份的两份证据。不从两个端点猜测中间何时触发。缺可比快照或实际可读回执时明确显示待核验。跟踪、停止跟踪、历史记录和备份都只影响本机，不改变扫描或正式榜龄。要恢复只显示正式报告的首页，将 `outputs/session-settings.json` 移到其他位置，并省略 `--session-root` 重新导出。旧时段快照和本机笔记仍可保留。单独发送的深色日报仍无需脚本或其他文件，复核工作台则需要完整目录和 JavaScript。
 
 ## 先在窄范围采集
 
@@ -95,6 +123,32 @@ SIP 报价和成交查询默认每批最多 100 个代码、4 个并行工作线
 手工链路的 `ready` 表示行情已封存，不代表报告已经发布。以上命令的 `--root` 选用不同目录时不会复用彼此的材料。
 
 ### 归档和首次触发复算
+
+冻结报告可用 `--session-discovery-version v2` 同时检查开场跳空和本时段内的走势。经常做这类回放，可在 `outputs/session-settings.json` 保存 `"replay_discovery_version": "v2"`。线上采集仍使用 v1。v2 自动在同一采集树的 `行情源/交易日/时段/` 目录下查找相邻时段准确边界的封存归档并核对哈希。非标准目录可用 `--session-prior-market` 显式指定同源尾窗或完整归档，此时以指定文件为准。复现仅指定的一组输入时可加 `--session-no-auto-prior`。盘后也可使用经核验的挂牌收盘竞价。缺可靠前锚时，报告仍分析段内异动，卡片中的相对常规收盘累计变动保持时段归属未知。
+
+```bash
+.venv/bin/python run_scan.py --config configs/config.production.json --market-session auto \
+  --session-market-evidence /path/to/frozen-market.json \
+  --session-cross-section /path/to/frozen-cross-section.json \
+  --session-discovery-version v2 --session-delay-seconds 1200 \
+  --session-output-root outputs/session_gap_review/reports
+.venv/bin/python scripts/decision_status.py --session-root outputs/session_gap_review --json
+```
+
+报告生成在 `outputs/session_gap_review/reports/`，状态命令接收它的上一级 `outputs/session_gap_review`。状态里 `historical_replays` 的首窗提示取自当时该窗的已知数据。两窗确认后才会评估池外股的准入。新规则的离线报告不生成实际发布回执。重放真实封存的逐窗接收时钟时，加 `--session-capture-clock`。事后取回的历史窗口使用模拟时钟。用 `--session-discovery-version v1` 可以覆盖已保存的 v2 回放偏好。[历史验收方案](agent_specs/us_equities_23h_historical_gap_closure_20261208.md)
+
+离线快照可直接打开，也可从 `decision_status.py` 查询。盘中发现列表和报告首页的时段发布入口只读取常规发布指针。同一输入可分别生成普通报告和附完整观测轨迹的研究快照。
+
+单独复算 v2 触发轨迹时，复用报告的市场归档、截面、前段证据和时钟。截面同时提供股份、拆股、挂牌竞价身份和量能。只传 `--price-basis` 的旧调用仍可用于基本触发回放。
+
+```bash
+.venv/bin/python scripts/replay_session_triggers.py --archive /path/to/frozen-market.json \
+  --session-cross-section /path/to/frozen-cross-section.json \
+  --session-prior-market /path/to/prior-phase-tail.json --session-discovery-version v2 \
+  --delay-seconds 1200 --include-lifecycle --output /path/to/new-trigger-history.json
+```
+
+只有开场第一窗时，可给状态入口传 `--opening-window FIRST_SHARD --opening-cross-section SECTION --opening-prior-market PRIOR_TAIL`。同一窗的多个分片可以重复传 `--opening-window`。这项检查不读第二窗，输出只表示“待第二窗确认”。默认用 20 分钟的历史模型。若分片当时已真实封存并且希望复现其接收钟点，可加 `--opening-recorded-clock`。
 
 连续采集每个原始分片只存一份。后续截点归档用索引引用同目录的分片和 SHA256。必须一起保留索引、分片和校验文件。移动整个时段目录不会改变索引，单独复制索引不够。旧的单文件行情仍可读。若确需展开成独立行情文件，使用 `scripts/capture_session_market.py materialize --archive … --output …`。展开后事件相同，但文件本身有新哈希，不要用来冒充原研究输入。日报和周报的单文件阅读不受这个约定影响。
 
@@ -253,7 +307,7 @@ Description=US equity session research pilot
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/scanner
-ExecStart=/srv/scanner/.venv/bin/python scripts/run_session_operation.py --enable --root /srv/scanner/outputs/session_pilot --config /srv/scanner/configs/config.production.json --universe /srv/scanner/inputs/frozen-universe.json --symbols MSFT,WMT --delay-minutes 20 --max-windows 1
+ExecStart=/srv/scanner/.venv/bin/python scripts/run_session_operation.py --enable
 ```
 
 `scanner-session-pilot.timer`
@@ -280,6 +334,6 @@ WantedBy=timers.target
 - `closed`、`collecting` 或 `catching_up` 不发布报告。缺失或损坏的归档不能作为新输入。上次报告可读，使用者应看它的截止时间。没生成新归档时不会更新报告指针。
 - 任务执行时逐阶段记录 `running`。若进程退出且没写出终态，状态命令显示 `interrupted` 和最后记录的阶段。用原命令重试可继续利用已封存文件。
 - 同一时点的新版本默认只归档，不覆盖当前指针。确认需要以新版本替换时，在任务上填写 `--revision-reason "实际变更说明"`。旧快照保留，重试已替换的旧版本不能回退指针。
-- 要回滚，停止显式启动的时段任务。如果采用上面的示例，停止并禁用 `scanner-session-pilot.timer`，等正在运行的单次任务退出。导出首页时去掉 `--session-root`。保留归档和正式任务，不需要重写正式 SIP 指针，也无需清除正式决策或自己的笔记。
+- 要回滚，停止显式启动的时段任务。如果采用上面的示例，停止并禁用 `scanner-session-pilot.timer`，等正在运行的单次任务退出。另存 `outputs/session-settings.json` 后，从其原路径移出，并在不传 `--session-root` 的情况下重导首页。旧归档、正式决策和个人笔记仍可保留。
 
 历史研究的名单范围、部署权限验证、数据哈希和未完成验收见 [四时段实施检查点](agent_specs/us_equities_23h_progress_20261207.md)。[完整方案](agent_specs/us_equities_23h_implementation_and_validation_20261207.md)

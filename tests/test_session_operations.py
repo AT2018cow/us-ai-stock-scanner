@@ -257,6 +257,14 @@ class SessionOperationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "benchmark"):
             quote_backed_names(market)
 
+    def test_historical_price_basis_keeps_a_name_missing_from_the_final_window(self):
+        final = {"t": "2026-12-07T03:54:00Z", "bp": 10, "ap": 10.01, "bs": 5, "as": 4}
+        early = {**final, "t": "2026-12-07T03:49:00Z"}
+        market = {"history": {"end": "2026-12-07T03:55:00Z"},
+                  "quotes": {"QQQ": [early, final], "EARLY": [early], "NOW": [final]}}
+        self.assertEqual(quote_backed_names(market), {"QQQ", "NOW"})
+        self.assertEqual(quote_backed_names(market, all_windows=True), {"QQQ", "NOW", "EARLY"})
+
     def test_scheduled_cycle_publishes_actual_canonical_report_from_simulated_sealed_inputs(self):
         self.root.mkdir(parents=True)
         frozen_market, frozen_financial = write_inputs(self.root)

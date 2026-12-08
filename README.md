@@ -123,10 +123,10 @@ python run_scan.py
 
 ### 3.4.0 每日定时任务（SEC 预热 + 全量扫描）
 
-每日 cron 使用专用编排器 `scripts/run_daily_cron.py`（职责分离设计）：
+每日正式收盘任务从仓库根目录使用生产配置运行。已有定时任务的用户升级后可继续使用原命令。只要原执行时间在美股收盘至少 20 分钟后，就可以沿用。想持续查看夜盘、盘前等时段的异动，可另外配置四时段采集。调度时间、星期换算和 cron 示例见[每日正式扫描怎么定时](docs/swing_trading_user_guide.md#每日正式扫描怎么定时)。
 
 ```bash
-python scripts/run_daily_cron.py
+.venv/bin/python scripts/run_daily_cron.py --config configs/config.production.json
 ```
 
 - **Stage 1（SEC 预热）**：调用 `refresh_sec_cache.run_sec_prewarm(...)`，默认
@@ -1379,16 +1379,21 @@ python scripts/intraday_watch.py --poll 300 --save
 
 ### 13.25 美股四时段发现与冻结回放（研究）
 
+从 v2.2.0 起，可按手册保存 `outputs/session-settings.json`，用 `.venv/bin/python scripts/run_session_operation.py --enable` 启动一次采集。原报告首页按美东交易日历推荐所选行情源的当前时段报告。没有当前有效报告时显示等待状态、最近有效报告的时段与时间，正式榜仍可直接打开。 [首次配置和定时运行](docs/us_equities_23h_operations.md#保存一次设置平时打开原首页) · [v2.2.0 发布说明](docs/releases/v2.2.0.md)
+
 正式收盘名单仍使用完成交易的 SIP 日线。下面的独立入口读取冻结的行情、财务及证券身份证据，不改变正式名单或调度。模式 `auto` 由证据的时点识别时段，不表示自动在线下载。
 
 ```bash
 .venv/bin/python run_scan.py --config configs/config.production.json --market-session auto \
+  --session-discovery-version v1 \
   --session-market-evidence /path/to/market.json --session-cross-section /path/to/inputs.json \
   --session-output-root outputs/session_decisions
 .venv/bin/python scripts/intraday_watch.py --scope discovery --session-root outputs/session_decisions
 ```
 
-输出含时段 Top-15、相同决策的详报、波段复核和覆盖缺口。既有首页可选 `scripts/export_reading_reports.py --session-root outputs/session_decisions` 加入已校验的时段报告、榜外发现和个人复核。笔记绑定原快照，时段提醒与正式提醒分开。省略该选项即可恢复正式首页视图。 [运行与恢复手册](docs/us_equities_23h_operations.md) · [四时段实施检查点](docs/agent_specs/us_equities_23h_progress_20261207.md)
+输出含时段 Top-15、相同决策的详报、波段复核和覆盖缺口。也可用 `scripts/export_reading_reports.py --session-root outputs/session_decisions` 一次性导出指定目录的时段报告、榜外发现和个人复核。笔记绑定原快照，时段提醒与正式提醒分开。 [运行与恢复手册](docs/us_equities_23h_operations.md) · [四时段实施检查点](docs/agent_specs/us_equities_23h_progress_20261207.md)
+
+冻结回放也可用 `--session-discovery-version v2` 同时研究开场跳空和时段内走势。独立打开该次生成的 `daily.html`，或用 `decision_status.py --session-root <回放根> --json` 查看 `historical_replays`。 [v2 参数和回放命令](docs/us_equities_23h_operations.md#归档和首次触发复算)
 
 四时段功能是可选研究功能，不要求修改原正式命令或启用定时任务。已有盘前、常规盘和夜盘的同一时段内发布证据。盘后目前只验证了真实行情的事后读取至报告。不要将这些小样解读为全市场实时覆盖或稳定收益增量。[研究版交接](docs/agent_specs/us_equities_23h_handoff_20261207.md) · [v2.1.0 发布说明](docs/releases/v2.1.0.md)
 

@@ -63,6 +63,8 @@
 
 只使用正式 SIP 收盘扫描或原 IEX 监控的用户不需要迁移这部分。已运行四时段试点的用户，请在没有时段写入任务时复制各自的运行根。保留 `capture/` 的索引及原始分片、`inputs/` 的补评截面、`reports/` 的全部快照、指针及 `publication_history/`，以及 `operations/`、冻结的证券底单、同源量能档案、原配置和纸面回测输入／输出。它们是研究证据，不是重新下载就能恢复的缓存。仅 `enrichment_cache/` 可在新机重新建立。不要把时段指针混入 `outputs/decisions/`。
 
+采用自动选报告和采集设置时，也复制 `outputs/session-settings.json`。核对其中的底单、运行目录和量能索引路径。相对路径按该设置文件所在目录解析。在新机用已迁移的归档重新导出首页，定时任务按运行手册独立配置。
+
 新机先用 `.venv/bin/python scripts/decision_status.py --session-root /path/to/moved-session --json` 只读核对，随后打开归档 HTML。需要离线复核时，再按运行手册把新路径提供给 `export_reading_reports.py --session-root`。已在不同绝对路径、不复制补评缓存的隔离副本中核对盘前及常规盘的分片、快照与真实发布回执。历史回执可能保留采集时的绝对路径，不要为迁移修改历史文件。离线读取成功不代表已验证新机联网续跑；如正式归档根的绝对路径变更，新的操作配置身份也会变，不把它当作旧检查点的同身份续跑。[四时段运行与回滚](us_equities_23h_operations.md) · [实测记录](agent_specs/us_equities_23h_progress_20261207.md#四时段证据异地读取验收)
 
 ---

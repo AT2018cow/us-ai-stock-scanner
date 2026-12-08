@@ -42,10 +42,12 @@ def cache_policy() -> dict:
 def read_price_observations(
     client, *, names: list[str], securities: dict, start: str, closed_through: date, split_end: str,
     cutoff: datetime, cache: SessionEvidenceCache | None = None, now: Callable[[], datetime] = _now,
+    split_only_names: tuple[str, ...] | list[str] = (),
 ) -> tuple[dict[str, CacheObservation], dict[str, CacheObservation], dict]:
     """Cache individual securities, not the changing set of currently tradeable names."""
+    action_names = list(dict.fromkeys([*names, *split_only_names]))
     if cache and (client.feed != "sip" or any(name != "QQQ" and not securities.get(name, {}).get("security_id")
-                                               for name in names)):
+                                               for name in action_names)):
         raise ValueError("price source reuse requires SIP and a frozen security identity")
     settled_after = next(
         (window.end for window in trading_windows(closed_through, Venue.NYSE_ARCA) if window.phase == Phase.POST_MARKET),
@@ -55,16 +57,17 @@ def read_price_observations(
     ttl = SETTLED_DAILY_TTL if settled else UNSETTLED_DAILY_TTL
     common = {name: {"provider": client.data_endpoint, "symbol": name,
                      "security_id": securities.get(name, {}).get("security_id") if name != "QQQ" else "benchmark:QQQ",
-                     "start": start} for name in names}
+                     "start": start} for name in action_names}
     day = closed_through.isoformat()
     daily_binding = {name: {**common[name], "session": day, "feed": "sip", "adjustment": "raw",
                             "revision_window": "settled" if settled else "late_volume_may_change"} for name in names}
-    split_binding = {name: {**common[name], "split_end": split_end} for name in names}
+    split_binding = {name: {**common[name], "split_end": split_end} for name in action_names}
     daily, splits, invalid = {}, {}, {}
     if cache:
         for name in names:
             if item := cache.get("daily", name, daily_binding[name], cutoff=cutoff, now=now(), ttl=ttl):
                 daily[name] = item
+        for name in action_names:
             if item := cache.get("splits", name, split_binding[name], cutoff=cutoff, now=now(), ttl=SPLITS_TTL):
                 splits[name] = item
     bar_names = [name for name in names if name not in daily]
@@ -76,7 +79,7 @@ def read_price_observations(
             daily[name] = CacheObservation.observed(rows, observed)
             if cache and any(str(row.get("t", ""))[:10] == day for row in rows):
                 cache.put("daily", name, daily_binding[name], daily[name])
-    split_names = [name for name in names if name not in splits]
+    split_names = [name for name in action_names if name not in splits]
     for i in range(0, len(split_names), 25):
         group = split_names[i:i + 25]
         returned = client.get_corporate_action_splits(

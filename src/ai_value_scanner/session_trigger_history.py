@@ -11,16 +11,19 @@ from pathlib import Path
 from .market_calendar import NYSE_TZ
 from .session_calendar import Phase, Venue, session_clock
 from .session_capture import load_market_archive
-from .session_discovery import BENCHMARK_MAX_SKEW, WINDOW, Series, evaluate_discovery
-from .session_replay import _series, _time, capture_receipts, comparable_dates
+from .session_discovery import (
+    BENCHMARK_MAX_SKEW, DEFAULT_THRESHOLDS, WINDOW, DiscoveryResult, Series, _window_quotes, evaluate_discovery, merge_discovery,
+    quote_within_spread,
+)
+from .session_replay import _replay_loaded_discovery, _series, _time, capture_receipts, comparable_dates
 
 VERSION = "first_session_trigger_v1"
 ACTIVE = {"research_lead", "confirmed"}
 
 
-def _early_pair(quotes, benchmark, clocks):
+def _early_pair(quotes, benchmark, clocks, max_spread=None):
     for quote in quotes:
-        if not quote.valid:
+        if not quote_within_spread(quote, max_spread):
             continue
         index = bisect_left(clocks, quote.event_at - BENCHMARK_MAX_SKEW)
         if index < len(benchmark) and clocks[index] <= quote.event_at + BENCHMARK_MAX_SKEW:
@@ -37,6 +40,9 @@ def replay_first_triggers(
     volume_paths: tuple[Path, ...] = (), input_basis: dict | None = None,
     input_volumes: tuple[dict, ...] = (), include_lifecycle: bool = False,
     scoped_security_ids: dict[str, str] | None = None,
+    discovery_version: str = "v1", prior_market_path: Path | None = None,
+    auto_prior_market: bool = False,
+    cross_section_path: Path | None = None,
 ) -> dict:
     """Report first confirmed signal and first research lead per issuer ticker.
 
@@ -46,11 +52,59 @@ def replay_first_triggers(
     """
     if delay_seconds < 0:
         raise ValueError("decision delay cannot be negative")
-    return _replay_loaded_first_triggers(
-        *load_market_archive(archive_path), price_basis_path=price_basis_path, delay_seconds=delay_seconds,
+    raw, archive = load_market_archive(archive_path)
+    section = {}
+    section_hash = None
+    if cross_section_path is not None:
+        if price_basis_path is not None or input_basis is not None or volume_paths or input_volumes:
+            raise ValueError("a frozen cross-section supplies both price basis and volume history")
+        section_raw = cross_section_path.read_bytes()
+        section = json.loads(section_raw)
+        section_hash = hashlib.sha256(section_raw).hexdigest()
+        history = archive["history"]
+        if (section.get("schema_version") != 1
+                or section.get("market_archive_sha256") != hashlib.sha256(raw).hexdigest()
+                or section.get("universe_source_sha256") != history.get("universe_sha256")
+                or section.get("scope_plan_sha256") != history.get("scope_plan_sha256")):
+            raise ValueError("frozen cross-section does not match trigger replay inputs")
+        securities = section["universe"]["symbols"]
+        if any(securities.get(name, {}).get("security_id") != identity
+               for name, identity in (history.get("security_ids") or {}).items()):
+            raise ValueError("trigger replay archive uses different share identities")
+        if section.get("scope_plan_sha256"):
+            scoped_security_ids = {name: item["security_id"] for name, item in securities.items()}
+        input_basis = section["price_basis"]
+        volumes = dict(section.get("volume_history_by_clock") or {})
+        if current_volume := section.get("volume_history"):
+            volumes[current_volume["clock_et"]] = current_volume
+        input_volumes = tuple(volumes.values())
+    opening = {}
+    normalized = None
+    if discovery_version != "v1" or prior_market_path is not None or section:
+        market, normalized = _replay_loaded_discovery(
+            raw, archive, delay_seconds=delay_seconds, price_basis_path=price_basis_path,
+            input_basis=input_basis, capture_clock=capture_clock, scoped_security_ids=scoped_security_ids,
+            discovery_version=discovery_version, prior_market_path=prior_market_path, opening=opening,
+            auto_prior_from=archive_path if auto_prior_market else None,
+            daily_history=section.get("daily_history"), securities=section.get("universe", {}).get("symbols"),
+            volume_history=section.get("volume_history"),
+        )
+        if volume_input := section.get("volume_input"):
+            from .session_volume_catalog import validate_frozen_volume_input
+
+            validate_frozen_volume_input(volume_input, market, active=section.get("volume_history"),
+                                         prior=section.get("volume_history_by_clock"))
+    result = _replay_loaded_first_triggers(
+        raw, archive, price_basis_path=price_basis_path, delay_seconds=delay_seconds,
         capture_clock=capture_clock, volume_paths=volume_paths, input_basis=input_basis,
         input_volumes=input_volumes, include_lifecycle=include_lifecycle, scoped_security_ids=scoped_security_ids,
+        normalized=normalized, opening=opening, discovery_version=discovery_version,
     )
+    if section_hash is not None:
+        result["cross_section_sha256"] = section_hash
+    if discovery_version == "v2":
+        result["prior_market_sha256"] = market["prior_market_sha256"]
+    return result
 
 
 def _replay_loaded_first_triggers(
@@ -58,6 +112,9 @@ def _replay_loaded_first_triggers(
     price_basis_path: Path | None = None, volume_paths: tuple[Path, ...] = (), input_basis: dict | None = None,
     input_volumes: tuple[dict, ...] = (), include_lifecycle: bool = False,
     scoped_security_ids: dict[str, str] | None = None, normalized: dict[str, Series] | None = None,
+    opening: dict | None = None, diagnostic_opening: dict | None = None,
+    discovery_version: str = "v1", thresholds=DEFAULT_THRESHOLDS,
+    include_observations: bool = False,
 ) -> dict:
     h = archive["history"]
     start, cutoff = _time(h["start"]), _time(h["end"])
@@ -119,8 +176,20 @@ def _replay_loaded_first_triggers(
     bench_times = [quote.event_at for quote in bench_quotes]
     stocks = [name for name in names if name != "QQQ"]
     anchors = {name: _early_pair(series[name][0], bench_quotes, bench_times) for name in stocks}
+    v2_anchors = anchors
+    diagnostic = anchors
+    if discovery_version == "v2":
+        def qualified_anchors(cap):
+            benchmark = [quote for quote in bench_quotes if quote_within_spread(quote, cap)]
+            clocks = [quote.event_at for quote in benchmark]
+            return {name: _early_pair(series[name][0], benchmark, clocks, cap) for name in stocks}
+
+        v2_anchors = qualified_anchors(thresholds.max_spread)
+        diagnostic = v2_anchors if thresholds.max_spread == DEFAULT_THRESHOLDS.max_spread else qualified_anchors(
+            DEFAULT_THRESHOLDS.max_spread
+        )
     identities = h.get("security_ids") or scoped_security_ids or {}
-    windows, hits = [], []
+    windows, hits, observations = [], [], []
     transitions, latest, first_by_symbol = [], {}, {}
     seen = set()
     end = start
@@ -130,7 +199,8 @@ def _replay_loaded_first_triggers(
             earlier = observed
             observed = max(observed, *receipts[end].values())
         end += WINDOW
-        if end == start + WINDOW:
+        opening_window = end == start + WINDOW
+        if opening_window and not include_observations:
             continue
         available = observed if receipts else end + delay
         if not receipts:
@@ -157,21 +227,57 @@ def _replay_loaded_first_triggers(
         for name in stocks:
             price, market = tail[name], tail["QQQ"]
             pair = anchors[name]
-            if pair and max(q.event_at for q in pair) < end - WINDOW:
-                price = Series(feed, _with_anchor(price.quotes, pair[0]), price.trades, True,
-                               price.price_basis_verified)
-                market = Series(feed, _with_anchor(market.quotes, pair[1]), market.trades, True,
-                                market.price_basis_verified)
+            def with_pair(pair):
+                if not pair or max(q.event_at for q in pair) >= end - WINDOW:
+                    return price, market
+                return (Series(feed, _with_anchor(price.quotes, pair[0]), price.trades, True, price.price_basis_verified),
+                        Series(feed, _with_anchor(market.quotes, pair[1]), market.trades, True, market.price_basis_verified))
             history = [
                 volume.get("symbols", {}).get(name, {}).get(day)
                 if not (h.get("universe_sha256") or volume.get("scope_plan_sha256")) or (identities.get(name) and
                     volume.get("security_ids", {}).get(name, {}).get(day) == identities[name])
                 else None for day in reversed(days)
             ]
-            result = evaluate_discovery(
-                price, market, window=window, cutoff=end, available_at=available, earlier_available_at=earlier,
-                historical_dollars=history, reference_close=price_evidence.get(name, {}).get("reference_close"),
-            )
+            kwargs = {"window": window, "cutoff": end, "available_at": available, "earlier_available_at": earlier,
+                      "historical_dollars": history, "reference_close": price_evidence.get(name, {}).get("reference_close"),
+                      "thresholds": thresholds}
+            robust = discovery_version == "v2"
+            result = baseline = DiscoveryResult("unavailable", "incomplete_windows")
+            if not opening_window:
+                result = evaluate_discovery(*with_pair(v2_anchors[name]), **kwargs, verify_benchmark_spread=robust)
+                baseline = (evaluate_discovery(*with_pair(pair), **{**kwargs, "thresholds": DEFAULT_THRESHOLDS})
+                            if include_observations and (robust or thresholds != DEFAULT_THRESHOLDS) else result)
+            reference = None
+            selected_anchor = "within_phase"
+            if not opening_window and opening and name in opening:
+                reference, first_gap = opening[name]
+                if first_gap.state in ACTIVE and reference.opening_stock.available_at <= earlier:
+                    gap_result = evaluate_discovery(
+                        price, market, **kwargs, gap=reference,
+                    )
+                    result = merge_discovery(result, gap_result)
+                    if result is gap_result:
+                        selected_anchor = "opening_gap"
+            if include_observations:
+                end_pair = _window_quotes(price.quotes, market.quotes, end, available)
+                own = {}
+                fixed_gap = (diagnostic_opening or {}).get(name)
+                gap_pair = (fixed_gap.reference.stock, fixed_gap.reference.benchmark) if fixed_gap else None
+                for kind, origin in (("within_phase", diagnostic[name]), ("opening_gap", gap_pair)):
+                    if (end_pair and origin and price.price_basis_verified and market.price_basis_verified
+                            and quote_within_spread(end_pair[1], DEFAULT_THRESHOLDS.max_spread)
+                            and all(q.event_at < end and q.available_at <= available for q in origin)):
+                        a, b = origin
+                        c, d = end_pair
+                        own[kind] = {"excess": c.mid / a.mid - d.mid / b.mid, "anchor_prices": [a.mid, b.mid],
+                                     "final_prices": [c.mid, d.mid],
+                                     "final_quote_times_utc": [c.event_at.isoformat(), d.event_at.isoformat()]}
+                observations.append({"symbol": name, "cutoff_utc": end.isoformat(),
+                                     "available_at_utc": available.isoformat(), "price_intervals": own,
+                                     "selected_anchor": selected_anchor,
+                                     "v1": [baseline.state, baseline.direction], "v2": [result.state, result.direction]})
+            if opening_window:
+                continue
             counts[result.state] += 1
             key = (name, result.state)
             if result.state in ACTIVE and key not in seen:
@@ -199,14 +305,17 @@ def _replay_loaded_first_triggers(
                         first_by_symbol.setdefault(name, transition)
                         transitions.append(transition)
                         latest[name] = transition
-        windows.append({"cutoff_utc": end.isoformat(), "available_at_utc": available.isoformat(),
-                        "counts": dict(sorted(counts.items()))})
+        if not opening_window:
+            windows.append({"cutoff_utc": end.isoformat(), "available_at_utc": available.isoformat(),
+                            "counts": dict(sorted(counts.items()))})
     return {
         "contract": VERSION, "source": feed, "phase": window.phase, "trade_date": window.trade_date.isoformat(),
         "phase_completed": cutoff == window.end, "start_utc": start.isoformat(), "end_utc": cutoff.isoformat(),
         "archive_sha256": hashlib.sha256(raw).hexdigest(), "price_basis_sha256": hashlib.sha256(basis_raw).hexdigest(),
         "volume_sha256_by_clock": volume_hashes, "mode": "recorded_capture_replay" if receipts else "modeled_replay",
         "delay_seconds": None if receipts else delay_seconds, "windows": windows, "first_by_state": hits,
+        **({"discovery_version": discovery_version} if discovery_version != "v1" else {}),
+        **({"observations": observations} if include_observations else {}),
         **({"lifecycle": {"status": "ready", "transitions": transitions,
                          "tracked": {name: {"first": first_by_symbol[name], "last": last, "active": last["state"] in ACTIVE}
                                      for name, last in sorted(latest.items())}}} if include_lifecycle else {}),

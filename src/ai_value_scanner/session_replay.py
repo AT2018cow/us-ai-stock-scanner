@@ -1,6 +1,7 @@
 """Recompute price discovery from a frozen, complete Alpaca session sample."""
 
 import hashlib
+import logging
 import json
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -10,8 +11,9 @@ from pathlib import Path
 from .market_calendar import NYSE_TZ
 from .session_calendar import Phase, SESSION_CALENDAR_VERSION, Venue, session_clock, trading_windows
 from .session_discovery import (
-    BENCHMARK_MAX_SKEW, DISCOVERY_VERSION, QUOTE_MAX_AGE, WINDOW, Quote, Series, Trade,
-    _first_common_quotes, evaluate_discovery,
+    BENCHMARK_MAX_SKEW, DEFAULT_THRESHOLDS, DISCOVERY_VERSION, GAP_DISCOVERY_VERSION, QUOTE_MAX_AGE,
+    WINDOW, DiscoveryResult, DiscoveryThresholds, Quote, Series, Trade, _first_common_quotes,
+    evaluate_discovery, merge_discovery, opening_gap, quote_within_spread,
 )
 
 
@@ -94,6 +96,8 @@ def replay_discovery(
     volume_history: dict | None = None,
     capture_clock: bool = False,
     scoped_security_ids: dict[str, str] | None = None,
+    discovery_version: str = "v1",
+    prior_market_path: Path | None = None,
 ) -> dict:
     """Research replay. Historical data availability uses a declared delay model.
 
@@ -104,7 +108,7 @@ def replay_discovery(
     return _replay_loaded_discovery(
         *load_market_archive(evidence_path), delay_seconds=delay_seconds, price_basis_path=price_basis_path,
         input_basis=input_basis, volume_history=volume_history, capture_clock=capture_clock,
-        scoped_security_ids=scoped_security_ids,
+        scoped_security_ids=scoped_security_ids, discovery_version=discovery_version, prior_market_path=prior_market_path,
     )[0]
 
 
@@ -113,10 +117,20 @@ def _replay_loaded_discovery(
     price_basis_path: Path | None = None, input_basis: dict | None = None,
     volume_history: dict | None = None, capture_clock: bool = False,
     scoped_security_ids: dict[str, str] | None = None,
+    discovery_version: str = "v1",
+    prior_market_path: Path | None = None,
+    auto_prior_from: Path | None = None,
+    daily_history: dict | None = None,
+    thresholds: DiscoveryThresholds = DEFAULT_THRESHOLDS,
+    opening: dict | None = None,
+    diagnostic_opening: dict | None = None,
+    securities: dict | None = None,
 ) -> tuple[dict, dict[str, Series]]:
     """Share normalized events with lifecycle evaluation of the same verified read."""
     if delay_seconds < 0:
         raise ValueError("delay cannot be negative")
+    if discovery_version not in {"v1", "v2"} or discovery_version != "v2" and prior_market_path is not None:
+        raise ValueError("a prior market archive requires discovery version v2")
     history = archive["history"]
     feed = history["feed"]
     if feed not in {"sip", "boats"}:
@@ -164,6 +178,15 @@ def _replay_loaded_discovery(
         receipts = capture_receipts(archive, start=start, cutoff=cutoff, symbols=set(quotes))
         available = max(stamp for times in receipts.values() for stamp in times.values())
         earlier = max(stamp for slot, times in receipts.items() if slot < cutoff - WINDOW for stamp in times.values())
+    if discovery_version == "v2":
+        if opening is None:
+            opening = {}
+        first_end = start + WINDOW
+        first_available = max(receipts[start].values()) if receipts else first_end + delay
+        second_end = first_end + WINDOW
+        second_available = max(first_available, *receipts[first_end].values()) if receipts else second_end + delay
+    else:
+        first_available = second_available = second_end = None
     comparison_month = volume_history or {}
     if comparison_month and (
         comparison_month.get("feed") != feed or comparison_month.get("phase") != window.phase
@@ -216,31 +239,110 @@ def _replay_loaded_discovery(
     benchmark_anchor = before_anchor(series["QQQ"])
     rows = []
     market_identities = history.get("security_ids") or scoped_security_ids or {}
+    prior_sha, references, auction_refs = None, {}, {}
+    if prior_market_path is not None or discovery_version == "v2" and auto_prior_from is not None:
+        from .session_gap import load_gap_references, sealed_adjacent_archive
+
+        options = dict(window=window, feed=feed, identities=market_identities, price_basis=basis,
+                       daily_history=daily_history or {}, delay=delay, capture_clock=capture_clock)
+        if prior_market_path is not None:
+            prior_sha, references = load_gap_references(prior_market_path, **options)
+        else:
+            try:
+                if sealed := sealed_adjacent_archive(auto_prior_from, window=window, feed=feed):
+                    path, digest = sealed
+                    prior_sha, references = load_gap_references(path, expected_sha256=digest, **options)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+                logging.getLogger(__name__).warning("Skipping unavailable adjacent capture evidence: %s", exc)
+    if discovery_version == "v2" and securities:
+        from .session_gap import closing_auction_references
+
+        auction_refs = closing_auction_references(
+            archive, raw_sha256=hashlib.sha256(raw).hexdigest(), securities=securities,
+            window=window, cutoff=first_end, available=first_available, capture_clock=capture_clock,
+            delay_seconds=delay_seconds,
+        )
     bound_history = history.get("universe_sha256") or comparison_month.get("scope_plan_sha256")
     historical_identities = comparison_month.get("security_ids", {})
     for symbol, stock in series.items():
         if symbol == "QQQ":
             continue
-        result = evaluate_discovery(stock, series["QQQ"], window=window,
-                                    cutoff=cutoff, available_at=available, earlier_available_at=earlier,
-                                    anchor_end=anchor_end,
-                                    historical_dollars=[
-                                        comparison_month.get("symbols", {}).get(symbol, {}).get(day)
-                                        if (not bound_history or market_identities.get(symbol)
-                                            and market_identities[symbol] == historical_identities.get(symbol, {}).get(day))
-                                        else None
-                                        for day in reversed(phase_dates)
-                                    ],
-                                    reference_close=basis.get(symbol, {}).get("reference_close"))
+        signal_args = {
+            "window": window, "cutoff": cutoff, "available_at": available, "earlier_available_at": earlier,
+            "anchor_end": anchor_end, "thresholds": thresholds, "reference_close": basis.get(symbol, {}).get("reference_close"),
+            "historical_dollars": [
+                comparison_month.get("symbols", {}).get(symbol, {}).get(day)
+                if (not bound_history or market_identities.get(symbol)
+                    and market_identities[symbol] == historical_identities.get(symbol, {}).get(day))
+                else None for day in reversed(phase_dates)
+            ],
+        }
+        result = evaluate_discovery(stock, series["QQQ"], **signal_args, verify_benchmark_spread=discovery_version == "v2")
+        branches = {}
+        if discovery_version == "v2":
+            gap = None
+            choices = tuple(ref for ref in (references.get(symbol), auction_refs.get(symbol)) if ref is not None)
+            if choices and (anchor_end is None or anchor_end >= second_end):
+                proven_at_open = all(basis.get(name, {}).get("verified_at_utc")
+                                     and _time(basis[name]["verified_at_utc"]) <= first_available
+                                     for name in (symbol, "QQQ"))
+                if proven_at_open:
+                    def choose_gap(rules):
+                        for reference in choices:
+                            match = opening_gap(stock, series["QQQ"], window=window, first_available_at=first_available,
+                                                reference=reference, thresholds=rules)
+                            if match is not None:
+                                return match
+                        return None
+
+                    gap = choose_gap(thresholds)
+                    if diagnostic_opening is not None:
+                        fixed_gap = gap if thresholds == DEFAULT_THRESHOLDS else choose_gap(DEFAULT_THRESHOLDS)
+                        if fixed_gap is not None:
+                            diagnostic_opening[symbol] = fixed_gap
+            gap_result = DiscoveryResult("unavailable", "adjacent_opening_evidence_missing")
+            if gap is not None:
+                first = evaluate_discovery(
+                    stock, series["QQQ"], window=window, cutoff=second_end, available_at=second_available,
+                    earlier_available_at=first_available, gap=gap, thresholds=thresholds,
+                )
+                gap_result = first
+                opening[symbol] = gap, first
+                if first.state in {"research_lead", "confirmed"}:
+                    gap_result = evaluate_discovery(stock, series["QQQ"], **signal_args, gap=gap)
+            branches = {"discovery_branches": {"within_phase": asdict(result), "opening_gap": asdict(gap_result)},
+                        "opening_gap": {**gap.provenance(), "first_window_available_at_utc": first_available.isoformat()}
+                        if gap else None}
+            result = merge_discovery(result, gap_result)
         quote = market_quote(stock)
         synchronized = benchmark and quote and abs(quote.event_at - benchmark.event_at) <= BENCHMARK_MAX_SKEW
         price_return = None
         if synchronized:
-            anchor = _first_common_quotes(before_anchor(stock), benchmark_anchor)
+            anchor = _first_common_quotes(before_anchor(stock), benchmark_anchor,
+                                          max_spread=DEFAULT_THRESHOLDS.max_spread if discovery_version == "v2" else None)
             if anchor:
                 change = quote.mid / anchor[0].mid - 1
                 price_return = change if isfinite(change) else None
-        rows.append({"symbol": symbol, **asdict(result), "current_quote": current(quote) if synchronized else None,
+            if discovery_version == "v2":
+                pairs = {"within_phase": anchor}
+                if gap is not None:
+                    pairs["opening_gap"] = gap.reference.stock, gap.reference.benchmark
+                intervals = {}
+                for kind, pair in pairs.items():
+                    if pair is None or not quote_within_spread(benchmark, DEFAULT_THRESHOLDS.max_spread):
+                        continue
+                    own, qqq = quote.mid / pair[0].mid - 1, benchmark.mid / pair[1].mid - 1
+                    if not isfinite(own) or not isfinite(qqq):
+                        continue
+                    intervals[kind] = {"stock": own, "qqq": qqq, "excess": own - qqq,
+                                       "stock_start_utc": pair[0].event_at.isoformat(),
+                                       "qqq_start_utc": pair[1].event_at.isoformat(),
+                                       "stock_stop_utc": quote.event_at.isoformat(),
+                                       "qqq_stop_utc": benchmark.event_at.isoformat(),
+                                       "anchor_prices": [pair[0].mid, pair[1].mid],
+                                       "final_prices": [quote.mid, benchmark.mid]}
+                branches["interval_returns"] = intervals
+        rows.append({"symbol": symbol, **asdict(result), **branches, "current_quote": current(quote) if synchronized else None,
                      "price_only_phase_return": price_return if synchronized else None})
     order = {"confirmed": 0, "research_lead": 1, "no_signal": 2, "unavailable": 3}
     rows.sort(key=lambda row: (order[row["state"]], -abs(row["excess"] or 0), -(row["dollars"] or 0),
@@ -248,7 +350,14 @@ def _replay_loaded_discovery(
     return {
         "mode": "recorded_capture" if capture_clock else "historical_research",
         "sampling_mode": "fixed_clock_anchor_and_tail" if anchor_end else "continuous_phase_prefix",
-        "policy_version": DISCOVERY_VERSION,
+        "policy_version": GAP_DISCOVERY_VERSION if discovery_version == "v2" else DISCOVERY_VERSION,
+        **({"prior_market_sha256": prior_sha, "discovery_thresholds": asdict(thresholds), "window_coverage": {
+            "requested_symbols": len(rows), "symbols_with_any_print": sum(bool(stock.trades)
+                                                                         for name, stock in series.items() if name != "QQQ"),
+            "completed_prefix_windows": int((cutoff - start) / WINDOW) if anchor_end is None else None,
+            "target_backlog_windows": None,
+        }}
+           if discovery_version == "v2" else {}),
         "calendar_version": SESSION_CALENDAR_VERSION,
         "input_sha256": hashlib.sha256(raw).hexdigest(),
         "frozen_universe_sha256": history.get("universe_sha256"),

@@ -62,11 +62,12 @@ def run_capture_cycle(
     client, *, root: Path, universe_raw: bytes, now: datetime, feed: str = "sip",
     delay_minutes: int = 20, shard_count: int = 1, max_windows: int = 1,
     symbols: tuple[str, ...] | None = None, batch_size: int | None = None,
-    history_reader: ParallelSessionHistory | None = None,
+    history_reader: ParallelSessionHistory | None = None, refresh_minutes: int = 5,
 ) -> dict:
     """Capture the oldest eligible missing windows, then seal a contiguous prefix."""
     started_at = datetime.now(timezone.utc)
     if (now.utcoffset() is None or feed not in {"sip", "boats"} or delay_minutes < 0
+            or refresh_minutes < 5 or refresh_minutes % 5
             or shard_count < 1 or max_windows < 1 or "decisions" in root.resolve().parts):
         raise ValueError("invalid capture cycle configuration")
     batch_size = market_batch_size(feed, batch_size)
@@ -76,6 +77,12 @@ def run_capture_cycle(
     if not clock.window or clock.phase == Phase.MAINTENANCE:
         return {"status": "closed", "target_cutoff_utc": target.isoformat()}
     window = clock.window
+    elapsed_minutes = (target - window.start) // timedelta(minutes=1)
+    if elapsed_minutes > 10 and target != window.end:
+        # Preserve the opening observations and final cutoff. A slower refresh
+        # still captures and verifies every five-minute window in the prefix.
+        elapsed_minutes = max(10, elapsed_minutes // refresh_minutes * refresh_minutes)
+        target = window.start + timedelta(minutes=elapsed_minutes)
     universe = json.loads(universe_raw)
     if universe.get("contract") != UNIVERSE_VERSION:
         raise ValueError("capture cycle requires a frozen listed universe")

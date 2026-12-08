@@ -86,6 +86,27 @@ class SessionCycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "archive checksum mismatch"):
                 run_capture_cycle(None, **args)
 
+    def test_slower_refresh_keeps_opening_windows_and_fills_the_entire_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            "ai_value_scanner.session_capture.datetime", wraps=datetime,
+        ) as clock, patch("ai_value_scanner.session_capture.historical_events", side_effect=self.fake_events):
+            args = dict(root=Path(tmp), universe_raw=self.make_universe(), delay_minutes=20, refresh_minutes=15,
+                        max_windows=3)
+
+            def collect(minutes):
+                clock.now.return_value = self.start + timedelta(minutes=20 + minutes)
+                return run_capture_cycle(None, now=clock.now.return_value, **args)
+
+            first = collect(5)
+            self.assertEqual((first["status"], first["new_windows"]), ("collecting", 1))
+            self.assertEqual(collect(10)["status"], "ready")
+            self.assertEqual(collect(15)["new_windows"], 1)
+            waiting = collect(25)
+            self.assertEqual(waiting["target_cutoff_utc"], (self.start + timedelta(minutes=15)).isoformat())
+            self.assertEqual(waiting["new_windows"], 0)
+            updated = collect(30)
+            self.assertEqual((updated["completed_windows"], updated["new_windows"]), (6, 3))
+
     def test_advancing_cutoff_refuses_to_reseal_changed_history(self):
         now = self.start + timedelta(minutes=30)
         with tempfile.TemporaryDirectory() as tmp, patch(

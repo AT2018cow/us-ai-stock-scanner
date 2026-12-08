@@ -25,7 +25,9 @@ from .session_auction import auction_prints
 from .session_capture import load_market_archive
 from .session_context import attach_session_reviews, followed_session_rows, session_downside_scope, session_short_research
 from .session_enrichment_cache import ENRICHMENT_CACHE_VERSION
+from .session_discovery import DEFAULT_THRESHOLDS, DiscoveryThresholds
 from .session_phase_handoff import compatible_security_ids, validate_phase_handoff
+from .session_medium import session_peer_movements
 from .session_replay import _replay_loaded_discovery, _time
 from .session_topics import completed_topic_returns, recalculate_session_topics, topic_capture_scope
 from .session_trigger_history import _replay_loaded_first_triggers
@@ -154,6 +156,10 @@ def _valuation_history(row: dict, history: dict, *, closed_through: date, config
 def build_session_selection(
     market_path: Path, input_path: Path, config: ScanConfig, *,
     delay_seconds: int, cap: int = 15, capture_clock: bool = False,
+    discovery_version: str = "v1", prior_market_path: Path | None = None,
+    auto_prior_market: bool = False,
+    thresholds: DiscoveryThresholds = DEFAULT_THRESHOLDS,
+    include_observations: bool = False,
 ) -> SessionSelection:
     if not 1 <= cap <= 15:
         raise ValueError("session attention cap must be between 1 and 15")
@@ -166,9 +172,15 @@ def build_session_selection(
         if dataset.get("scope_plan_sha256") else None
     )
     raw_market, archive = load_market_archive(market_path)
+    opening = {}
+    diagnostic_opening = {} if include_observations else None
     market, normalized = _replay_loaded_discovery(
         raw_market, archive, delay_seconds=delay_seconds, input_basis=dataset["price_basis"],
         volume_history=dataset.get("volume_history"), capture_clock=capture_clock, scoped_security_ids=scoped_security_ids,
+        discovery_version=discovery_version, prior_market_path=prior_market_path, daily_history=dataset["daily_history"],
+        auto_prior_from=market_path if auto_prior_market else None,
+        thresholds=thresholds, opening=opening, diagnostic_opening=diagnostic_opening,
+        securities=dataset["universe"]["symbols"],
     )
     if dataset.get("market_archive_sha256", market["input_sha256"]) != market["input_sha256"]:
         raise ValueError("market archive differs from the frozen cross-section reference")
@@ -244,6 +256,8 @@ def build_session_selection(
     qqq_return = qqq.get("return_60d")
     benchmark_trend = qqq.get("price_to_sma200")
     discovery = {row["symbol"]: row for row in market["rows"]}
+    if discovery_version == "v2":
+        market["peer_movements"] = session_peer_movements(dataset, market["rows"], available, feed=market["feed"])
     try:
         theme_scores, theme_scope = topic_capture_scope(dataset["universe"], archive, dataset.get("universe_source_sha256"))
     except (KeyError, AttributeError, TypeError, ValueError):
@@ -266,11 +280,17 @@ def build_session_selection(
             volumes = dict(dataset.get("volume_history_by_clock") or {})
             if current_volume:
                 volumes[current_volume["clock_et"]] = current_volume
-            trigger_history = _replay_loaded_first_triggers(
+            replayed = _replay_loaded_first_triggers(
                 raw_market, archive, delay_seconds=delay_seconds, capture_clock=capture_clock,
                 input_basis=dataset["price_basis"], input_volumes=tuple(volumes.values()),
                 include_lifecycle=True, scoped_security_ids=scoped_security_ids, normalized=normalized,
-            )["lifecycle"]
+                opening=opening, diagnostic_opening=diagnostic_opening,
+                discovery_version=discovery_version, thresholds=thresholds,
+                include_observations=include_observations,
+            )
+            trigger_history = replayed["lifecycle"]
+            if include_observations:
+                trigger_history["observations"] = replayed["observations"]
             current = {s: r["state"] for s, r in discovery.items() if r["state"] in {"research_lead", "confirmed"}}
             tracked = {s: info["last"]["state"] for s, info in trigger_history["tracked"].items() if info["active"]}
             if current != tracked:
@@ -490,3 +510,33 @@ def build_discovery_comparison(
                        "F": [d.symbol for d in select_weekly_attention(confirmed, cap=5)]},
         }
     return result
+
+
+def discovery_funnel(selection: SessionSelection) -> dict:
+    from collections import Counter
+
+    result = {}
+    for row in selection.market["rows"]:
+        name = row["symbol"]
+        origin = selection.origins.get(name, "baseline_unknown")
+        counts = result.setdefault(origin, Counter({key: 0 for key in (
+            "queried", "quoted", "price_gate", "liquidity", "comparable_volume", "confirmed",
+            "scored", "eligible", "selected", "cumulative_close_move",
+        )}))
+        branches = row.get("discovery_branches", {}).values()
+        thresholds = selection.market["discovery_thresholds"]
+        close_return = row.get("close_return")
+        counts["queried"] += 1
+        counts["quoted"] += row["current_quote"] is not None
+        counts["price_gate"] += any(abs(interval["excess"]) >= thresholds["min_excess"]
+                                    for interval in row.get("interval_returns", {}).values())
+        counts["liquidity"] += any(item.get("dollars") is not None and item["dollars"] >= thresholds["min_dollars"]
+                                   and item.get("spread") is not None and item["spread"] <= thresholds["max_spread"]
+                                   for item in branches)
+        counts["comparable_volume"] += any(item.get("volume_multiple") is not None for item in branches)
+        counts["confirmed"] += row["state"] == "confirmed"
+        counts["cumulative_close_move"] += close_return is not None and abs(close_return) >= thresholds["min_excess"]
+        counts["scored"] += selection.coverage.get(name) == "scored"
+        counts["eligible"] += selection.admission.get(name) in {"selected", "beyond_attention_cap"}
+        counts["selected"] += selection.admission.get(name) == "selected"
+    return {origin: dict(counts) for origin, counts in result.items()}

@@ -2,13 +2,15 @@ import hashlib
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 from ai_value_scanner.config import load_config
 from ai_value_scanner.reporting.session import (
-    _advance_research_pointer, collect_phase_handoff, read_session_report, write_session_report,
+    _advance_research_pointer, collect_phase_handoff, latest_session_research, read_session_report,
+    session_publications, write_session_report,
 )
 from ai_value_scanner.session_capture import SLICE_VERSION, assemble_market_slices
 from ai_value_scanner.session_operations import run_session_operation
@@ -62,6 +64,20 @@ class SessionPhaseHandoffTests(unittest.TestCase):
         return dict(symbol=symbol, security_id=identifier, direction=direction, change="first_seen",
                     state="research_lead", reason="comparable_volume_history_insufficient",
                     cutoff_utc=first.isoformat(), available_at_utc=(first + timedelta(minutes=20)).isoformat())
+
+    def test_offline_reports_are_opt_in_and_observation_modes_have_distinct_identity(self):
+        market, inputs = write_inputs(self.root)
+        config = load_config(str(CONFIG))
+        decision = build_session_selection(market, inputs, config, delay_seconds=900, discovery_version="v2")
+        published = self.prior("published", verified=self.midnight + timedelta(hours=3), events=[])
+        plain = write_session_report(self.reports, decision, config_sha256="c" * 64, offline_replay=True)
+        traced = replace(decision, trigger_history={**decision.trigger_history, "observations": []})
+        traced_path = write_session_report(self.reports, traced, config_sha256="c" * 64, offline_replay=True)
+        self.assertNotEqual(plain, traced_path)
+        self.assertEqual(latest_session_research(self.reports)[0], published)
+        self.assertIn(plain, [path for path, _ in session_publications(self.reports, include_offline_replays=True)])
+        self.assertTrue(json.loads((traced_path / "run_manifest.json").read_bytes())["trigger_observations"])
+        self.assertIn("observations", json.loads((traced_path / "trigger_history.json").read_bytes()))
 
     def pre_history(self):
         return dict(feed="sip", trade_date_at_start="2027-02-02", phase_at_start="pre_market",

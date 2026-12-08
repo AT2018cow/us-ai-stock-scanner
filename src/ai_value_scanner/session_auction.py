@@ -14,7 +14,7 @@ _SIP_LISTINGS = {"NYSE": ("N", "A"), "NASDAQ": ("Q", "C"),
 _PRINT_KIND = {"regular": ("O", "opening_trade"), "post_market": ("6", "closing_trade")}
 
 
-def auction_prints(archive: dict, market: dict, securities: dict, names) -> dict[str, dict]:
+def auction_prints(archive: dict, market: dict, securities: dict, names, *, include_benchmark: bool = False) -> dict[str, dict]:
     """Fail closed on missing/ambiguous prints; an official value code is not a fill."""
     history = archive["history"]
     phase = market["phase"]
@@ -36,9 +36,11 @@ def auction_prints(archive: dict, market: dict, securities: dict, names) -> dict
     prints = {}
     for name in names:
         security = securities.get(name, {})
-        location = _SIP_LISTINGS.get(security.get("exchange"))
-        if (location is None or not security.get("security_id")
-                or security["security_id"] != history.get("security_ids", {}).get(name) or not quotes.get(name)):
+        is_benchmark = include_benchmark and name == "QQQ"
+        location = _SIP_LISTINGS.get("NASDAQ" if is_benchmark else security.get("exchange"))
+        bound = is_benchmark or bool(security.get("security_id")
+                                    and security["security_id"] == history.get("security_ids", {}).get(name))
+        if location is None or not bound or not quotes.get(name):
             continue
         quoted_at = _time(quotes[name]["event_at_utc"])
         matched = []

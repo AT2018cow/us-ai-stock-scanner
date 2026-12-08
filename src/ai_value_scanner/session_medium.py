@@ -3,6 +3,7 @@
 from .decision.discovery import TICKER_PATTERN
 from .decision.medium_term import classifications_asof, market_profile
 from .decision.review import issuer_cik
+from .session_discovery import BENCHMARK_MAX_SKEW
 from .session_replay import _time
 
 SESSION_MEDIUM_REFERENCE = "session_medium_published_pool_v1"
@@ -71,4 +72,45 @@ def bound_medium_profiles(dataset: dict, peers: dict, names, *, session, availab
                 or row.get("security_id", security["security_id"]) != security["security_id"] or "splits" not in row):
             continue
         out[symbol] = market_profile(row["bars"], session, splits=row["splits"])
+    return out
+
+
+def session_peer_movements(dataset: dict, rows: list[dict], available, *, feed: str) -> dict:
+    """Compare like intervals from the archived reference pool, one share class per issuer."""
+    try:
+        peers, groups = medium_peer_inputs(dataset, available)
+    except (ValueError, KeyError, TypeError):
+        peers, groups = {}, {}
+    securities = dataset["universe"]["symbols"]
+    market = {row["symbol"]: row for row in rows}
+    cohort = {}
+    for symbol, cik in sorted(peers.items()):
+        group = groups.get(cik)
+        if group:
+            cohort.setdefault(group, {}).setdefault(cik, []).append(symbol)
+    out = {}
+    for name, row in market.items():
+        owner = issuer_cik(securities.get(name, {}).get("cik"))
+        group = groups.get(owner)
+        reference = cohort.get(group, {})
+        denominator = len(reference) - int(owner in reference)
+        for kind, target in row.get("interval_returns", {}).items():
+            observed = []
+            for cik, names in reference.items():
+                if cik == owner:
+                    continue
+                for symbol in names:
+                    if cik != issuer_cik(securities.get(symbol, {}).get("cik")):
+                        continue
+                    interval = market.get(symbol, {}).get("interval_returns", {}).get(kind)
+                    if interval and all(abs(_time(target[key]) - _time(interval[key])) <= BENCHMARK_MAX_SKEW for key in
+                                        ("stock_start_utc", "qqq_start_utc", "stock_stop_utc", "qqq_stop_utc")):
+                        observed.append(interval["stock"])
+                        break
+            mean = sum(observed) / len(observed) if len(observed) >= 5 else None
+            out.setdefault(name, {})[kind] = {
+                "sic_group": group, "comparable_issuers": len(observed), "reference_issuers": denominator,
+                "peer_return": mean, "stock_minus_peer": target["stock"] - mean if mean is not None else None,
+                "feed": feed,
+            }
     return out

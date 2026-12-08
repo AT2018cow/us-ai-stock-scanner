@@ -96,6 +96,20 @@ class SessionEnrichmentTests(unittest.TestCase):
         self.assertEqual((client.get_daily_bars.call_count, client.get_corporate_action_splits.call_count), (2, 2))
         self.assertEqual(sum(counts["writes"] for counts in self.cache.stats.values()), 0)
 
+    def test_early_only_names_get_split_evidence_without_daily_bar_fetch(self):
+        client = Mock(feed="sip", data_endpoint="https://data.alpaca.markets")
+        client.get_daily_bars.return_value = {}
+        client.get_corporate_action_splits.return_value = {"EARLY": [("2026-12-04", 2.0)]}
+        daily, splits, invalid = read_price_observations(
+            client, names=["QQQ"], split_only_names=["EARLY"], securities={"EARLY": {"security_id": "shares-1"}},
+            start="2026-12-01", closed_through=date(2026, 12, 4), split_end="2026-12-07", cutoff=self.clock,
+        )
+        self.assertEqual(client.get_daily_bars.call_args.args[0], ["QQQ"])
+        self.assertEqual(client.get_corporate_action_splits.call_args.args[0], ["QQQ", "EARLY"])
+        self.assertNotIn("EARLY", daily)
+        self.assertEqual(splits["EARLY"].payload, [("2026-12-04", 2.0)])
+        self.assertEqual(invalid, {})
+
     def test_split_provider_validation_does_not_depend_on_enrichment_cache(self):
         client = Mock(feed="sip", data_endpoint="https://data.alpaca.markets")
         client.get_daily_bars.return_value = {"ABC": [{"t": "2026-12-04", "c": 99, "v": 100}]}

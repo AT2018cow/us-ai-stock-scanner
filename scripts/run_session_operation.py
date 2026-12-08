@@ -13,6 +13,7 @@ from dotenv import dotenv_values
 
 from ai_value_scanner.alpaca_session_data import capture_worker_count, open_capture_history
 from ai_value_scanner.config import load_config
+from ai_value_scanner.reporting.reader import export_reading_reports
 from ai_value_scanner.reporting.session import write_session_report
 from ai_value_scanner.scanner import NetworkMonitor
 from ai_value_scanner.session_capture import market_batch_size
@@ -21,6 +22,7 @@ from ai_value_scanner.session_enrichment import sec_worker_count
 from ai_value_scanner.session_operations import BENIGN_STATES, run_session_operation
 from ai_value_scanner.session_replay import _time
 from ai_value_scanner.session_selection import build_session_selection
+from ai_value_scanner.session_settings import SETTINGS_FILENAME, load_session_settings
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = "https://data.alpaca.markets"
@@ -29,18 +31,19 @@ DATA = "https://data.alpaca.markets"
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--enable", action="store_true", help="Explicitly opt in to an isolated research cycle")
-    parser.add_argument("--root", type=Path, default=Path("outputs/session_operations"))
-    parser.add_argument("--universe", required=True, type=Path)
-    scope = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--settings", type=Path, help=f"Use saved settings (default: outputs/{SETTINGS_FILENAME})")
+    parser.add_argument("--root", type=Path)
+    parser.add_argument("--universe", type=Path)
+    scope = parser.add_mutually_exclusive_group()
     scope.add_argument("--symbols", help="Comma-separated narrow scope. QQQ is included automatically.")
     scope.add_argument("--all-symbols", action="store_true", help="Explicitly request the full eligible universe")
-    parser.add_argument("--feed", choices=("sip", "boats"), default="sip")
+    parser.add_argument("--feed", choices=("sip", "boats"))
     parser.add_argument("--market-batch-size", type=int, help="Symbols per quote/trade query (default SIP 100, BOATS 25)")
     parser.add_argument("--capture-workers", type=int, help="Market fetch workers under one rate cap (default SIP 4, BOATS 1)")
     parser.add_argument("--sec-workers", type=int, help="SEC filing workers under one rate cap (default SIP 4, BOATS 1)")
-    parser.add_argument("--delay-minutes", type=int, default=20)
+    parser.add_argument("--delay-minutes", type=int)
     parser.add_argument("--shards", type=int, default=1)
-    parser.add_argument("--max-windows", type=int, default=1)
+    parser.add_argument("--max-windows", type=int)
     parser.add_argument("--asof", help="Earlier logical sampling clock for bounded recovery")
     parser.add_argument("--config", type=Path, default=ROOT / "configs" / "config.production.json")
     parser.add_argument("--baseline-root", type=Path, default=ROOT / "outputs" / "decisions")
@@ -50,6 +53,34 @@ def main() -> int:
     args = parser.parse_args()
     if not args.enable:
         parser.error("add --enable to run the independent session task")
+    baseline = args.baseline_root.resolve()
+    index_root = baseline.parent if baseline.name == "decisions" else baseline
+    homepage_settings = index_root / SETTINGS_FILENAME
+    settings_path = args.settings
+    if settings_path is None and args.universe is None and homepage_settings.is_file():
+        settings_path = homepage_settings
+    try:
+        settings = load_session_settings(settings_path) if settings_path is not None else None
+    except (OSError, ValueError) as exc:
+        parser.error(f"cannot load session settings: {exc}")
+    if settings is not None:
+        if args.symbols is None and not args.all_symbols:
+            args.all_symbols = settings.symbols is None
+            if settings.symbols is not None:
+                args.symbols = ",".join(settings.symbols)
+        args.root = args.root or settings.root
+        args.universe = args.universe or settings.universe
+        args.feed = args.feed or settings.feed
+        args.volume_history = args.volume_history or settings.volume_history
+    if args.universe is None or (args.symbols is None and not args.all_symbols):
+        parser.error("use saved session settings or specify --universe and a capture scope")
+    args.root = args.root or Path("outputs/session_operations")
+    args.feed = args.feed or "sip"
+    if args.delay_minutes is None:
+        args.delay_minutes = settings.delay_minutes if settings else 20
+    refresh_minutes = settings.refresh_minutes if settings else 5
+    if args.max_windows is None:
+        args.max_windows = refresh_minutes // 5
     wall = datetime.now(timezone.utc)
     asof = _time(args.asof) if args.asof else wall
     if (asof > wall or args.delay_minutes < 0 or args.max_windows < 1 or args.shards < 1
@@ -95,7 +126,8 @@ def main() -> int:
                                   workers=workers, monitor=network) as history:
             return run_capture_cycle(None, root=destination, universe_raw=universe_raw, now=asof, feed=args.feed,
                                      delay_minutes=args.delay_minutes, shard_count=args.shards, batch_size=batch_size,
-                                     max_windows=args.max_windows, symbols=symbols, history_reader=history)
+                                     max_windows=args.max_windows, symbols=symbols, history_reader=history,
+                                     refresh_minutes=refresh_minutes)
 
     def prepare(market: Path, target: Path) -> None:
         if (universe_path.read_bytes() != universe_raw or config_path.read_bytes() != config_raw
@@ -126,6 +158,17 @@ def main() -> int:
                                     config_sha256=config_sha, capture=capture, prepare=prepare, publish=publish,
                                     capture_network=network.to_dict, publication_timing=publication_timing,
                                     revision_reason=args.revision_reason)
+    if (settings and settings_path.resolve() == homepage_settings.resolve()
+            and reports == settings.report_root and args.feed == settings.feed and receipt["status"] == "published"):
+        index = index_root / "reports" / "index.html"
+        try:
+            if (not receipt["reused_publication"] or not index.is_file()
+                    or index.stat().st_mtime < _time(receipt["verified_readable_at_utc"]).timestamp()):
+                export_reading_reports(baseline)
+                receipt["reading_homepage"] = str(index)
+        except (OSError, ValueError) as exc:
+            receipt["reading_homepage_error"] = str(exc)
+            print(f"Session published. Reading homepage update failed: {exc}", file=sys.stderr)
     print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return int(receipt["status"] not in BENIGN_STATES)
 

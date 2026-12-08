@@ -6652,6 +6652,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--session-delay-seconds", type=int, default=900)
     parser.add_argument("--session-capture-clock", action="store_true",
                         help="Use sealed per-shard market receive times instead of a modeled delay")
+    parser.add_argument("--session-discovery-version", choices=("v1", "v2"),
+                        help="Discovery rules for frozen session research (default v1)")
+    parser.add_argument("--session-prior-market", type=Path,
+                        help="Frozen adjacent phase ending at its calendar boundary, for opening gaps")
+    parser.add_argument("--session-no-auto-prior", action="store_true",
+                        help="Use only explicitly selected opening evidence in v2 replay")
+    parser.add_argument("--session-offline-replay", action="store_true",
+                        help="Write research outputs without an actual publication receipt")
     parser.add_argument("--session-revision-reason", help="Permit a new same-cutoff publication with a recorded reason")
     return parser
 
@@ -6680,19 +6688,28 @@ def main() -> None:
         from ai_value_scanner.session_selection import build_session_selection
         from ai_value_scanner.reporting.session import write_session_report
         from ai_value_scanner.research.session_baseline import session_config_sha256
+        from ai_value_scanner.session_settings import saved_replay_version
+        try:
+            version = args.session_discovery_version or saved_replay_version(Path(config.output_dir))
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot load session settings: {exc}")
         selected = build_session_selection(
             args.session_market_evidence, args.session_cross_section, config,
             delay_seconds=args.session_delay_seconds, cap=args.decision_attention_cap,
             capture_clock=args.session_capture_clock,
+            discovery_version=version, prior_market_path=args.session_prior_market,
+            auto_prior_market=not args.session_no_auto_prior,
         )
         config_sha = session_config_sha256(config)
         print(write_session_report(
             args.session_output_root or Path(config.output_dir) / "session_decisions",
             selected, config_sha256=config_sha, revision_reason=args.session_revision_reason,
+            offline_replay=args.session_offline_replay or version == "v2",
         ))
         return
     if any((args.session_market_evidence, args.session_cross_section, args.session_output_root,
-            args.session_capture_clock, args.session_revision_reason is not None)):
+            args.session_capture_clock, args.session_revision_reason is not None, args.session_discovery_version,
+            args.session_prior_market, args.session_offline_replay, args.session_no_auto_prior)):
         parser.error("session input and output options require --market-session")
 
     started_at = datetime.now(timezone.utc)

@@ -18,7 +18,7 @@ from ..research.short_research_v1 import short_candidates_csv, short_research_js
 from ..research.session_downside import freeze_session_downside_cohort
 from ..session_phase_handoff import HANDOFF_VERSION, bind_prior_events, earlier_phases, handoff_sha256, prior_phase_start
 from ..session_replay import _time
-from ..session_selection import SESSION_SELECTION_VERSION, SessionSelection
+from ..session_selection import SESSION_SELECTION_VERSION, SessionSelection, discovery_funnel
 from ..research.session_baseline import DATASET_CLOCK
 from .decision import render_action_list_v2, render_detailed_report_v2
 from .reader import render_portable_report
@@ -44,6 +44,8 @@ def _source_digest() -> str:
 
 def _session_pointer_name(payload: dict) -> str:
     clock_key = "capture" if payload["clock_mode"] == "recorded_capture" else payload["clock_delay_seconds"]
+    if payload.get("offline_replay"):
+        return f"latest_{payload['feed']}_{payload['phase']}_replay_{payload['discovery_version']}.json"
     return f"latest_{payload['feed']}_{payload['phase']}_{clock_key}.json"
 
 
@@ -165,7 +167,8 @@ def _read_publication_receipt(root: Path, path: Path) -> tuple[Path, dict]:
 def _write_readback(root: Path, pointer_path: Path, *, kind: str) -> dict | None:
     """The caller holds the pointer lock. Never record a proposed pointer."""
     _, published = read_session_pointer(root, pointer_path)
-    if published["clock_mode"] != "recorded_capture" or not published["first_readable_at_utc"]:
+    if (published["clock_mode"] != "recorded_capture" or not published["first_readable_at_utc"]
+            or published.get("offline_replay")):
         return None
     pointer = json.loads(pointer_path.read_bytes())
     path = _readback_path(root, pointer["manifest_sha256"])
@@ -209,6 +212,8 @@ def read_session_publication_receipt(root: Path, snapshot: Path) -> dict:
     if not snapshot.resolve().is_relative_to(root.resolve()):
         raise ValueError("session snapshot lies outside the publication root")
     raw = (snapshot / "run_manifest.json").read_bytes()
+    if json.loads(raw).get("offline_replay"):
+        raise ValueError("an offline replay has no actual publication receipt")
     path = _readback_path(root, hashlib.sha256(raw).hexdigest())
     target, receipt = _read_publication_receipt(root, path)
     if target.resolve() != snapshot.resolve():
@@ -217,15 +222,19 @@ def read_session_publication_receipt(root: Path, snapshot: Path) -> dict:
 
 
 def session_publications(root: Path, *, feed: str | None = None, capture_only: bool = False,
-                         ignore_invalid: bool = False, on_invalid=None) -> tuple[tuple[Path, dict], ...]:
-    """Read all current research pointers and validate every target identity."""
+                         include_offline_replays: bool = False, ignore_invalid: bool = False,
+                         on_invalid=None) -> tuple[tuple[Path, dict], ...]:
+    """Read current publication pointers, with offline research available by explicit opt-in."""
     published = []
     for pointer in sorted(root.glob("latest_*.json")):
         if (feed and not pointer.name.startswith(f"latest_{feed}_")
-                or capture_only and not pointer.name.endswith("_capture.json")):
+                or capture_only and not pointer.name.endswith("_capture.json")
+                or not include_offline_replays and "_replay_" in pointer.name):
             continue
         try:
             target, manifest = read_session_pointer(root, pointer)
+            if manifest.get("offline_replay") and (capture_only or not include_offline_replays):
+                continue
             published.append((_time(manifest["cutoff_utc"]), target, manifest))
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             if not ignore_invalid:
@@ -389,6 +398,14 @@ def _lead_text(row: dict, admission: str, lifecycle: dict | None, cutoff: str) -
 
     volume = f"{row['volume_multiple']:.2f}×" if row["volume_multiple"] is not None else "历史不足"
     side = "上行" if row["direction"] == "up" else "下行"
+    gap = row.get("opening_gap")
+    reasons = ""
+    if gap and row["discovery_branches"]["opening_gap"]["state"] in ("confirmed", "research_lead"):
+        reasons = (f" · 开场跳空相对 QQQ {percentage(gap['opening_excess'])}"
+                   f" · 前段锚点 {_signal_clock(gap['stock_anchor_at_utc'])}"
+                   f" · 间隔 {gap['anchor_gap_seconds'] / 60:.1f} 分钟")
+        if row["discovery_branches"]["within_phase"]["state"] in ("confirmed", "research_lead"):
+            reasons += " · 时段内异动"
     age = ""
     if lifecycle:
         first, last = lifecycle["first"], lifecycle["last"]
@@ -399,11 +416,11 @@ def _lead_text(row: dict, admission: str, lifecycle: dict | None, cutoff: str) -
     return (f"- {row['symbol']} · {side} · 本时段 {percentage(row['phase_return'])}"
             f" · 相对最近完成收盘 {percentage(row['close_return'])} · 相对 QQQ {percentage(row['excess'])}"
             f" · 窗口成交额 USD {row['dollars']:,.0f} · 价差 {row['spread']:.2%} · 量能 {volume}"
-            f" · {row['state']} · {admission}{age}")
+            f" · {row['state']} · {admission}{age}{reasons}")
 
 
 def write_session_report(root: Path, selection: SessionSelection, *, config_sha256: str,
-                         revision_reason: str | None = None) -> Path:
+                         revision_reason: str | None = None, offline_replay: bool = False) -> Path:
     """Write the identified historical replay to a separate session directory."""
     market = selection.market
     day, phase = market["trade_date"], market["phase"]
@@ -439,6 +456,9 @@ def write_session_report(root: Path, selection: SessionSelection, *, config_sha2
         "official_comparison_members": list(selection.baseline_symbols),
         "repriced_comparison_members": [decision.symbol for decision in selection.repriced_baseline],
         "shortlist": [decision.symbol for decision in selection.shortlist],
+        **({"offline_replay": True} if offline_replay else {}),
+        **({"trigger_observations": True} if "observations" in (selection.trigger_history or {}) else {}),
+        **({key: market[key] for key in ("prior_market_sha256", "discovery_thresholds") if key in market}),
         **({"baseline_evidence": selection.baseline_evidence} if selection.baseline_evidence is not None else {}),
         **({"enrichment_receipt": selection.enrichment_receipt} if selection.enrichment_receipt is not None else {}),
         **({"volume_input": selection.volume_input} if selection.volume_input is not None else {}),
@@ -478,6 +498,27 @@ def write_session_report(root: Path, selection: SessionSelection, *, config_sha2
             parts.append(f"- {pattern} · 风险距离 {values['risk']:.2f} · 收益风险比 "
                          f"{f'{ratio:.2f}' if ratio is not None else '未知'} · {values['status']}")
         detail[f"detailed/{symbol}.md"] += "\n\n" + "\n\n".join(parts) + "\n"
+    for row in market["rows"] if "peer_movements" in market else ():
+        symbol = row["symbol"]
+        key = f"detailed/{symbol}.md"
+        if key not in detail:
+            continue
+        intervals = row.get("interval_returns", {})
+        peers = market["peer_movements"].get(symbol, {})
+        lines = ["\n## 时段相对强弱\n"]
+        for kind, values in intervals.items():
+            peer = peers[kind]
+            group_return = peer["peer_return"]
+            comparison = (f"同行 {group_return:+.2%} · 个股减同行 {peer['stock_minus_peer']:+.2%}"
+                          if group_return is not None else "同行证据不足")
+            label = "开场跳空锚点" if kind == "opening_gap" else "时段内锚点"
+            lines.append(f"- {label} · {market['feed'].upper()} · 个股 {values['stock']:+.2%}"
+                         f" · QQQ {values['qqq']:+.2%} · {comparison}"
+                         f"（{peer['comparable_issuers']}/{peer['reference_issuers']} 家）"
+                         f" · {_signal_clock(values['stock_start_utc'])} 至 {_signal_clock(values['stock_stop_utc'])}")
+        if not intervals:
+            lines.append("缺少同时间的有效行情。")
+        detail[key] += "\n" + "\n".join(lines) + "\n"
     if captured:
         time_note = (f"行情收齐 {market['available_at_utc']} · "
                      f"实际采集落后 {market['observed_delay_seconds']:.1f} 秒。")
@@ -507,6 +548,7 @@ def write_session_report(root: Path, selection: SessionSelection, *, config_sha2
     covered = [row for row in market["rows"] if row["symbol"] in selection.coverage]
     with_quote = sum(row["current_quote"] is not None for row in covered)
     header = (
+        ("> 离线重放 · 可用时间取自原始证据或历史模型。\n" if offline_replay else "") +
         f"> 行情截止 {market['cutoff_utc']} · {time_note}\n"
         f"> 候选范围 {selection.universe_mode}。\n"
         f"{sampling_note}{archive_note}"
@@ -525,6 +567,33 @@ def write_session_report(root: Path, selection: SessionSelection, *, config_sha2
     lead_notes = "\n".join(_lead_text(row, selection.admission[row["symbol"]], tracked.get(row["symbol"]),
                                      market["cutoff_utc"]) for row in leads)
     lead_section = "## 时段异动线索\n\n" + (lead_notes or "本窗口已采集范围内无合格异动线索。") + "\n\n"
+    if "discovery_thresholds" in market:
+        funnel = discovery_funnel(selection)
+        preview = [row for row in covered
+                   if (row.get("opening_gap") or {}).get("first_window_state") == "pending_second_window"]
+        lead_section += "### 发现与准入覆盖\n\n"
+        windows = market["window_coverage"]
+        if windows["completed_prefix_windows"] is not None:
+            lead_section += f"开场连续 {windows['completed_prefix_windows']} 窗。"
+        lead_section += f"已采集范围内 {windows['symbols_with_any_print']} 只有成交。\n\n"
+        for origin, counts in funnel.items():
+            lead_section += (f"- {origin} · 已采集 {counts['queried']} · 同步报价 {counts['quoted']}"
+                             f" · 相对强弱越线 {counts['price_gate']} · 通过流动性 {counts['liquidity']}"
+                             f" · 有可比量能 {counts['comparable_volume']} · 确认 {counts['confirmed']}"
+                             f" · 财务可评 {counts['scored']} · 统一资格 {counts['eligible']}"
+                             f" · 入榜 {counts['selected']}。\n")
+        lead_section += "\n### 首窗跳空预览记录\n\n"
+        if not any(row.get("opening_gap") for row in covered):
+            lead_section += "本截面缺少可用于确认开场跳空的前段报价或竞价证据，段内异动仍独立分析。\n\n"
+        if preview:
+            lead_section += "\n".join(
+                f"- {row['symbol']} · 首窗待第二窗确认 · "
+                f"{_signal_clock(row['opening_gap']['first_window_available_at_utc'])} · "
+                f"两窗当前状态 {row['discovery_branches']['opening_gap']['state']}"
+                for row in sorted(preview, key=lambda row: row["symbol"])
+            ) + "\n\n"
+        else:
+            lead_section += "无可核的首窗跳空提示。\n\n"
     if lifecycle["status"] != "ready":
         lead_section += "未核验连续时段证据，不能判断这是否是首次出现。\n\n"
     else:
@@ -610,6 +679,7 @@ def write_session_report(root: Path, selection: SessionSelection, *, config_sha2
         (stage / "coverage.json").write_text(_json({
             "coverage": selection.coverage, "origins": selection.origins, "admission": selection.admission,
             "official_baseline_coverage": dict(baseline_coverage),
+            **({"discovery_funnel": funnel} if "discovery_thresholds" in market else {}),
         }), encoding="utf-8")
         files = {str(file.relative_to(stage)): hashlib.sha256(file.read_bytes()).hexdigest()
                  for file in sorted(stage.rglob("*")) if file.is_file()}

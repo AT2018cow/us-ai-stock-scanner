@@ -3,7 +3,9 @@ from dataclasses import replace
 from datetime import date, timedelta
 
 from ai_value_scanner.session_calendar import Phase, Venue, trading_windows
-from ai_value_scanner.session_discovery import Quote, Series, Trade, evaluate_discovery
+from ai_value_scanner.session_discovery import (
+    DiscoveryResult, GapReference, Quote, Series, Trade, evaluate_discovery, merge_discovery, opening_gap,
+)
 
 
 class SessionDiscoveryTests(unittest.TestCase):
@@ -66,3 +68,56 @@ class SessionDiscoveryTests(unittest.TestCase):
         conflict = replace(self.stock.trades[-1], shares=500)
         stock = replace(self.stock, trades=(*self.stock.trades, conflict))
         self.assertEqual(self.run_signal(stock=stock).reason, "trade_evidence_conflict")
+
+    def test_gap_and_within_phase_move_are_independent(self):
+        prior = GapReference(self.quote(-3601, 100), self.quote(-3601, 100), "adjacent_phase_end", "0" * 64)
+        flat_benchmark = replace(self.bench, quotes=tuple(self.quote(i, 100) for i in (1, 292, 589)))
+        for opening_price, late_price, expected in ((108, 108, "confirmed"), (100, 108, "no_signal"),
+                                                   (92, 92, "confirmed")):
+            stock = replace(self.stock, quotes=(self.quote(2, opening_price), self.quote(290, late_price),
+                                                self.quote(590, late_price)))
+            gap = opening_gap(stock, flat_benchmark, window=self.window,
+                              first_available_at=self.cutoff + self.delay - timedelta(minutes=5), reference=prior)
+            assert gap is not None
+            original = self.run_signal(stock=stock, bench=flat_benchmark, history=[40_000] * 10)
+            result = evaluate_discovery(stock, flat_benchmark, window=self.window, cutoff=self.cutoff,
+                                        available_at=self.cutoff + self.delay, gap=gap,
+                                        historical_dollars=[40_000] * 10)
+            self.assertEqual(result.state, expected)
+            self.assertEqual(original.state, "confirmed" if opening_price == 100 else "no_signal")
+            if opening_price != 100:
+                self.assertEqual(gap.first_window_state, "pending_second_window")
+                self.assertEqual(result.direction, "up" if opening_price > 100 else "down")
+                self.assertEqual(result.phase_return, 0)
+                thin_history = evaluate_discovery(stock, flat_benchmark, window=self.window, cutoff=self.cutoff,
+                                                  available_at=self.cutoff + self.delay, gap=gap,
+                                                  historical_dollars=[40_000] * 9)
+                self.assertEqual(thin_history.state, "research_lead")
+
+    def test_gap_rejects_unverified_share_basis_and_late_anchor(self):
+        anchor = self.quote(-60, 100)
+        first_available = self.cutoff + self.delay - timedelta(minutes=5)
+        prior = GapReference(anchor, anchor, "adjacent_phase_end", "0" * 64)
+        self.assertIsNone(opening_gap(replace(self.stock, price_basis_verified=False), self.bench,
+                                      window=self.window, first_available_at=first_available, reference=prior))
+        late = replace(prior, benchmark=replace(anchor, available_at=first_available + timedelta(seconds=1)))
+        self.assertIsNone(opening_gap(self.stock, self.bench, window=self.window,
+                                      first_available_at=first_available, reference=late))
+
+    def test_merge_deduplicates_equal_direction_and_surfaces_conflict(self):
+        phase = DiscoveryResult("research_lead", "phase", "up")
+        gap = DiscoveryResult("confirmed", "gap", "up")
+        self.assertIs(merge_discovery(phase, gap), gap)
+        conflict = merge_discovery(phase, replace(gap, direction="down"))
+        self.assertEqual((conflict.state, conflict.reason), ("no_signal", "discovery_direction_conflict"))
+
+    def test_opening_qqq_spread_does_not_create_a_false_relative_move(self):
+        first = self.quote(1, 620)
+        wide = replace(first, bid=555, ask=684)
+        stock = replace(self.stock, quotes=tuple(self.quote(i, 100) for i in (2, 290, 590)))
+        qqq = replace(self.bench, quotes=(wide, *(self.quote(i, 645) for i in (3, 292, 589))))
+        self.assertEqual(self.run_signal(stock=stock, bench=qqq, history=[40_000] * 10).direction, "down")
+        robust = evaluate_discovery(stock, qqq, window=self.window, cutoff=self.cutoff,
+                                    available_at=self.cutoff + self.delay, historical_dollars=[40_000] * 10,
+                                    verify_benchmark_spread=True)
+        self.assertEqual((robust.state, robust.reason), ("no_signal", "two_window_excess_gate"))

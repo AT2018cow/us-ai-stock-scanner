@@ -331,6 +331,50 @@ class PublicationTests(unittest.TestCase):
         legacy_result = validate_snapshot(current.root)
         self.assertTrue(legacy_result["ok"], legacy_result["errors"])
 
+    def test_saved_homepage_recommends_only_same_feed_with_verified_publication(self):
+        from ai_value_scanner.reporting.session import _advance_research_pointer, read_session_publication_receipt
+        from ai_value_scanner.session_selection import SESSION_SELECTION_VERSION
+
+        self._snapshot("2026-11-20")
+        self._publish("2026-11-20")
+        (self.root / "session-settings.json").write_text(json.dumps({"universe": "frozen.json", "symbols": ["AAA"]}))
+        reports = self.root / "session_operations" / "reports"
+        day = "2026-12-08"
+
+        def make_report(phase, feed, clock_mode, cutoff, now):
+            snapshot = reports / day / phase / f"{feed}-{clock_mode}"
+            snapshot.mkdir(parents=True)
+            identity = {"contract": SESSION_SELECTION_VERSION, "feed": feed, "phase": phase,
+                        "trade_date": day, "cutoff_utc": cutoff, "clock_mode": clock_mode,
+                        "clock_delay_seconds": 1200, "observed_delay_seconds": 1200, "shortlist": ["AAA"]}
+            (snapshot / "daily.html").write_text(f"<p>{phase} {feed} {clock_mode}</p>")
+            (snapshot / "run_manifest.json").write_text(json.dumps({**identity, "files_sha256": {
+                "daily.html": sha256((snapshot / "daily.html").read_bytes()).hexdigest()}}))
+            with patch("ai_value_scanner.reporting.session.datetime", wraps=datetime) as publishing:
+                publishing.now.return_value = clock(now)
+                _advance_research_pointer(reports, snapshot, identity)
+            return snapshot
+
+        sip = make_report("overnight", "sip", "recorded_capture", f"{day}T02:10:00+00:00", f"{day}T02:31:00")
+        make_report("overnight", "sip", "historical_research", f"{day}T02:15:00+00:00", f"{day}T02:36:00")
+        make_report("overnight", "boats", "recorded_capture", f"{day}T02:20:00+00:00", f"{day}T02:41:00")
+        published = read_session_publication_receipt(reports, sip)
+        with patch("ai_value_scanner.reporting.reader.datetime", wraps=datetime) as export_time, self.assertLogs(
+            "ai_value_scanner.reporting.reader", level="WARNING",
+        ):
+            export_time.now.return_value = clock(f"{day}T02:42:00")
+            index = export_reading_reports(self.root)
+            homepage = BeautifulSoup(index.read_text(), "html.parser")
+            self.assertIn("最近可读", homepage.select_one("#session-home").get_text())
+            self.assertEqual((index.parent / homepage.select_one("#session-home a")["href"]).read_bytes(),
+                             (sip / "daily.html").read_bytes())
+            self.assertTrue(homepage.find("a", string="阅读日报"))
+            (reports / "publication_history" / f"{published['pointer']['manifest_sha256']}.json").unlink()
+            index = export_reading_reports(self.root)
+            homepage = BeautifulSoup(index.read_text(), "html.parser")
+            self.assertIn("暂无经过发布核验", homepage.select_one("#session-home").get_text())
+            self.assertIsNone(homepage.select_one("#session-home a"))
+
     def test_missing_detail_fails_readback_with_unchanged_manifest(self):
         snapshot = self._snapshot("2026-11-23")
         self._publish("2026-11-23")

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import fcntl
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from hashlib import sha256
 from html import escape
@@ -57,6 +57,7 @@ table{display:block;overflow:auto;border-collapse:collapse}th,td{padding:.3rem .
 border:1px solid var(--border);text-align:left}th{background:var(--callout)}
 pre{overflow:auto}code{overflow-wrap:anywhere}li{margin:.24rem 0}
 .latest{padding:1.2rem 1.5rem;background:var(--callout);border-left:4px solid var(--accent)}
+.latest + .latest{margin-top:1rem}
 .latest h2{margin:0}.latest a{display:inline-block;padding:.45rem 1rem;margin:.1rem .4rem .1rem 0;
 background:var(--callout-link);color:var(--callout-link-text);border-radius:.3rem}.archive{padding-left:1.25rem}
 """ + f"""
@@ -252,8 +253,12 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
     return research
 
 
-def _stage_session_section(stage: Path, root: Path, output: Path) -> tuple[str, dict]:
-    from .session import read_session_report, session_publications
+def _stage_session_section(stage: Path, root: Path, output: Path, *, feed: str, exported_at: datetime,
+                           delay_minutes: int, refresh_minutes: int) -> tuple[str, str, dict]:
+    from ..session_calendar import Venue, session_clock
+    from ..session_replay import _time
+    from .session import read_session_publication_receipt, read_session_report, session_publications
+    from .session_home import SessionHomeReport, render_session_home
     from .session_review import PHASE_LABELS, load_session_review, review_option
 
     options = {}
@@ -266,6 +271,7 @@ def _stage_session_section(stage: Path, root: Path, output: Path) -> tuple[str, 
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 continue
     notices = '<p>以下为带截止时间的时段研究。正式最近发布见上方。</p>'
+    recommended = []
     try:
         copies = []
         phases = set()
@@ -307,14 +313,35 @@ def _stage_session_section(stage: Path, root: Path, output: Path) -> tuple[str, 
                     shutil.rmtree(stage / "sessions" / "archive" / key, ignore_errors=True)
                     key = None
                 _LOG.warning("Omitting unavailable session review while keeping the standalone report: %s", exc)
+            if manifest.get("clock_mode") == "recorded_capture" and manifest["feed"] == feed:
+                try:
+                    cutoff = _time(manifest["cutoff_utc"])
+                    window = session_clock(cutoff - timedelta(microseconds=1),
+                                           Venue.BOATS if feed == "boats" else Venue.NYSE_ARCA).window
+                    if window is None or window.phase != phase or window.trade_date.isoformat() != manifest["trade_date"]:
+                        raise ValueError("session report does not match the exchange calendar")
+                    receipt = read_session_publication_receipt(root, snapshot)
+                    readable = _time(receipt["verified_readable_at_utc"])
+                    if cutoff <= readable <= exported_at:
+                        digest = receipt["pointer"]["manifest_sha256"]
+                        href = f"sessions/archive/{key}/daily.html" if key else f"sessions/verified/{digest}.html"
+                        if not key:
+                            target = stage / href
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(html)
+                        recommended.append(SessionHomeReport(phase, window.trade_date, cutoff, readable, href, key))
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+                    _LOG.warning("Omitting session report from the automatic recommendation: %s", exc)
             if phase not in phases:
                 phases.add(phase)
                 copies.append((html, weekly, phase, manifest["cutoff_utc"], manifest["feed"], delay, len(manifest["shortlist"]), key))
     except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         _LOG.warning("Omitting unavailable session research during official report export: %s", exc)
-        return '<section><h2>分时段研究</h2><p>分时段报告暂不可核验。</p></section>', options
+        return "", '<section><h2>分时段研究</h2><p>分时段报告暂不可核验。</p></section>', options
+    home = render_session_home(recommended, exported_at=exported_at, feed=feed,
+                               delay_minutes=delay_minutes, refresh_minutes=refresh_minutes)
     if not copies:
-        return '<section><h2>分时段研究</h2><p>当前没有已校验的时段报告。</p></section>', options
+        return home, '<section><h2>分时段研究</h2><p>当前没有已校验的时段报告。</p></section>', options
     directory = stage / "sessions"
     directory.mkdir(exist_ok=True)
     rows = []
@@ -329,11 +356,12 @@ def _stage_session_section(stage: Path, root: Path, output: Path) -> tuple[str, 
         rows.append(f'<li><a href="sessions/{phase}.html">{PHASE_LABELS[phase]}报告</a> · '
                     f'截止 {escape(cutoff)} · {escape(feed.upper())} · {escape(delay)} · {count} 只入榜'
                     f'{weekly_link}{review_link}</li>')
-    return "<section><h2>分时段研究</h2>" + notices + "<ul>" + "".join(rows) + "</ul></section>", options
+    return home, "<section><h2>分时段研究</h2>" + notices + "<ul>" + "".join(rows) + "</ul></section>", options
 
 
 def _stage_index(
     stage: Path, output: Path, data: dict, first_readable: str | None, *, session_root: Path | None = None,
+    session_feed: str = "sip", session_delay_minutes: int = 20, session_refresh_minutes: int = 5,
 ) -> None:
     day = data["day"]
     def links(token: str) -> str:
@@ -363,7 +391,7 @@ def _stage_index(
         topic += f'（低估值 {data["topicCounts"]["low_value"]}、动量 {data["topicCounts"]["momentum"]}、行业趋势 {data["topicCounts"]["industry_trend"]}）'
     downside = {"ready": f'有 {data["downsideCount"]} 只候选', "no_candidates": "已筛选，候选为零",
                 "unavailable": "数据不可用", "disabled": "已关闭"}.get(data["downside"], "当期未记录")
-    body = (f'<h1>选股报告</h1><section class="latest"><h2>最近发布 · {day}</h2>'
+    body = (f'<section class="latest"><h2>最近发布 · {day}</h2>'
             f'<p>正式 SIP 收盘 · 美股交易日。首次可读时间（UTC） {escape(first_readable or "归档未记录")}。'
             '此离线副本显示导出时的最近发布。</p>'
             f'<p>{summary}</p><p>三项专题筛选{topic}。独立下行研究{downside}。</p>'
@@ -373,8 +401,11 @@ def _stage_index(
             f'<a href="history/{day}/weekly.html">阅读周报</a></section>')
     sessions = {}
     if session_root is not None:
-        section, sessions = _stage_session_section(stage, session_root, output)
-        body += section
+        home, section, sessions = _stage_session_section(
+            stage, session_root, output, exported_at=datetime.now(timezone.utc), feed=session_feed,
+            delay_minutes=session_delay_minutes, refresh_minutes=session_refresh_minutes,
+        )
+        body = home + body + section
     if rows:
         body += '<h2>历史报告</h2><ul class="archive">' + "".join(rows) + "</ul>"
     assets = files(__package__).joinpath("assets")
@@ -396,7 +427,7 @@ def _stage_index(
         content = assets.joinpath(name).read_text(encoding="utf-8")
         (stage / name).write_text(content.replace("<!--SESSION_OPTIONS-->", options)
                                  .replace("<!--RESEARCH_SESSION_OPTIONS-->", session_options), encoding="utf-8")
-    (stage / "index.html").write_text(_page(f"选股报告 · {day}", body), encoding="utf-8")
+    (stage / "index.html").write_text(_page(f"选股报告 · {day}", "<h1>选股报告</h1>" + body), encoding="utf-8")
 
 
 def _install_export(stage: Path, output: Path) -> None:
@@ -455,7 +486,22 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
     if any(not isfinite(p) or not 0 <= p <= 1 for p in penalties):
         raise ValueError("pre-earnings penalty must be between 0 and 1")
     root = snapshot_root.resolve()
-    output = (root.parent if root.name == "decisions" else root) / "reports"
+    output_root = root.parent if root.name == "decisions" else root
+    output = output_root / "reports"
+    session_feed, session_delay_minutes, session_refresh_minutes = "sip", 20, 5
+    if session_root is None:
+        from ..session_settings import SETTINGS_FILENAME, load_session_settings
+
+        path = output_root / SETTINGS_FILENAME
+        if path.is_file():
+            try:
+                settings = load_session_settings(path)
+                session_root = settings.report_root
+                session_feed = settings.feed
+                session_delay_minutes = settings.delay_minutes
+                session_refresh_minutes = settings.refresh_minutes
+            except (OSError, ValueError) as exc:
+                _LOG.warning("Skipping session recommendation due to invalid settings: %s", exc)
     with (root / ".latest_production.lock").open("a") as lock:
         # Share the writer's lock so a retry cannot install yesterday's index
         # after a newer publication. Select the pointer again under the lock.
@@ -518,6 +564,8 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
                     if _DAY.fullmatch(folder.name) and folder.name < day and (archive := load_history(folder.name)):
                         export(folder.name, archive)
             data = export(day, current)
-            _stage_index(stage, output, data, latest.get("first_readable_at_utc"), session_root=session_root)
+            _stage_index(stage, output, data, latest.get("first_readable_at_utc"), session_root=session_root,
+                         session_feed=session_feed, session_delay_minutes=session_delay_minutes,
+                         session_refresh_minutes=session_refresh_minutes)
             _install_export(stage, output)
         return output / "index.html"
