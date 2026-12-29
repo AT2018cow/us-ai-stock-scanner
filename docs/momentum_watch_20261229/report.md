@@ -72,6 +72,10 @@ out=outputs/momentum_watch/reproduce
 
 ## 结项
 
-五项 P0 完成。[复现清单](manifest.json)记录基线、源文件、配置、输入和结果哈希。全套 unittest 1,732 项通过。随后补充三项测试，运行 `PYTHONPATH=tests .venv/bin/python -m unittest test_momentum_watch test_research_workflow test_decision_publication` 共 40 项通过（含重叠测试）。原始研究输入、决策 JSONL、报告 Markdown 和配置抽核哈希未变。使用方式见[手册](../swing_trading_user_guide.md)。Goal 2、3 未执行，未修改定时任务、生产参数或发布状态。
+五项 P0 完成。[复现清单](manifest.json)记录基线、源文件、配置、输入和结果哈希。全套 unittest 1,732 项通过。随后补充三项测试，运行 `PYTHONPATH=tests .venv/bin/python -m unittest test_momentum_watch test_research_workflow test_decision_publication` 共 40 项通过（含重叠测试）。原始研究输入、决策 JSONL、报告 Markdown 和配置抽核哈希未变。使用方式见[手册](../swing_trading_user_guide.md)。本阶段未修改定时任务、生产参数或发布状态。
 
 12 月 30 日修复后复验通过。先跑两截面小样，再复算四套冻结数据，成员明细及收益表与修复前逐字节一致。19 日覆盖与等待时间已按新口径更新，隔离重导的日报、周报均命中 52 只，周报行业新增和跳转目标通过核对。10 项观察栏专项与全量 1,738 项 unittest 通过，旧归档和冻结输入哈希不变。
+
+## Goal 2 · 2026-12-30
+
+三项 P1 已按历史数据完成对照。复现命令、逐项有效分母、换入与挤出、风险和决策见[Goal 2 报告](goal2/report.md)。60 日豁免没有改变任何名单。重新入榜在 9 个有效交易日中触发 3 次，缺成熟收益标签。20 日涨幅上限放宽的月度 60 日净增为 0.135 个百分点，单次换股贡献约 42%，熊市尾部风险上升。建议保留正式策略，未启动 Goal 3。

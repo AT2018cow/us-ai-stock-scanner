@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date
 import math
 from typing import Any
@@ -162,8 +163,22 @@ def _fmt_pct(value: float) -> str:
     return f"{value * 100:+.1f}%"
 
 
+@dataclass(frozen=True)
+class _Bands:
+    """Readiness thresholds. Scoring bands stay fixed even in offline comparisons."""
+    sma: float = 1.08
+    ret: float = .12
+    high: float = .08
+    recovery: bool = False
+
+    def waive(self, sma, ret, trend):
+        return (self.recovery and sma is not None and sma > 1 and ret is not None
+                and ret >= .15 and trend is not None and trend < 0)
+
+
 def _build_v1_gate_results(
     *,
+    bands: _Bands = _Bands(),
     policy_version: str,
     market_dt: date | None,
     runtime_dt: date | None,
@@ -396,23 +411,23 @@ def _build_v1_gate_results(
                 blocking=True,
                 metric="price_to_sma50",
                 observed=None,
-                target="0.98x-1.08x",
+                target=f"0.98x-{bands.sma:.2f}x",
                 reason="Price/SMA50 is unavailable.",
                 policy_version=policy_version,
             )
         )
     else:
-        sma50_ok = 0.98 <= sma50 <= 1.08
+        sma50_ok = 0.98 <= sma50 <= bands.sma
         if sma50_ok:
             sma50_reason = f"Price at {_fmt_ratio(sma50)} of SMA50 (inside band)."
-        elif sma50 > 1.08:
+        elif sma50 > bands.sma:
             sma50_reason = (
                 f"Extended above SMA50 at {_fmt_ratio(sma50)} "
-                "(need 0.98x-1.08x; wait for normalization)."
+                f"(need 0.98x-{bands.sma:.2f}x; wait for normalization)."
             )
         else:
             sma50_reason = (
-                f"Below SMA50 at {_fmt_ratio(sma50)} (need 0.98x-1.08x)."
+                f"Below SMA50 at {_fmt_ratio(sma50)} (need 0.98x-{bands.sma:.2f}x)."
             )
         gates.append(
             _gate(
@@ -422,7 +437,7 @@ def _build_v1_gate_results(
                 blocking=not sma50_ok,
                 metric="price_to_sma50",
                 observed=round(sma50, 6), raw_observed=sma50,
-                target="0.98x-1.08x",
+                target=f"0.98x-{bands.sma:.2f}x",
                 reason=sma50_reason,
                 policy_version=policy_version,
             )
@@ -437,19 +452,19 @@ def _build_v1_gate_results(
                 blocking=True,
                 metric="return_20d",
                 observed=None,
-                target="-3% to +12%",
+                target=f"-3% to {bands.ret:+.0%}",
                 reason="20d return is unavailable.",
                 policy_version=policy_version,
             )
         )
     else:
-        ret20_ok = -0.03 <= return_20d <= 0.12
+        ret20_ok = -0.03 <= return_20d <= bands.ret
         if ret20_ok:
             ret20_reason = f"20d return at {_fmt_pct(return_20d)} (inside band)."
-        elif return_20d > 0.12:
+        elif return_20d > bands.ret:
             ret20_reason = (
                 f"20d return at {_fmt_pct(return_20d)} "
-                "(above +12% readiness band)."
+                f"(above {bands.ret:+.0%} readiness band)."
             )
         else:
             ret20_reason = (
@@ -463,7 +478,7 @@ def _build_v1_gate_results(
                 blocking=not ret20_ok,
                 metric="return_20d",
                 observed=round(return_20d, 6), raw_observed=return_20d,
-                target="-3% to +12%",
+                target=f"-3% to {bands.ret:+.0%}",
                 reason=ret20_reason,
                 policy_version=policy_version,
             )
@@ -485,18 +500,20 @@ def _build_v1_gate_results(
         )
     else:
         ret60_ok = return_60d >= 0.0
+        waived = bands.waive(sma50, return_20d, return_60d)
         gates.append(
             _gate(
                 gate_key="ret60_trend",
                 gate_label="60d Momentum",
-                status="PASS" if ret60_ok else "BLOCK",
-                blocking=not ret60_ok,
+                status="PASS" if ret60_ok else "WARN" if waived else "BLOCK",
+                blocking=not (ret60_ok or waived),
                 metric="return_60d",
                 observed=round(return_60d, 6), raw_observed=return_60d,
                 target=">= 0%",
                 reason=(
                     f"60d return at {_fmt_pct(return_60d)}."
                     if ret60_ok
+                    else "Offline recovery exception, negative trend remains a warning." if waived
                     else f"60d return weak at {_fmt_pct(return_60d)} (need >= 0%)."
                 ),
                 policy_version=policy_version,
@@ -876,6 +893,7 @@ def build_entry_quality_v11_offline(
 def _build_entry_with_thresholds(
     metrics: Mapping[str, Any],
     *,
+    bands: _Bands = _Bands(),
     decision_date: str | date | None,
     market_asof: str | date | None,
     ready_rs60_min: float,
@@ -1171,7 +1189,7 @@ def _build_entry_with_thresholds(
         )
 
     if sma50 is not None:
-        if 0.98 <= sma50 <= 1.08:
+        if 0.98 <= sma50 <= bands.sma:
             positives.append(
                 _item(
                     code="price_near_sma50_ready_band",
@@ -1179,7 +1197,7 @@ def _build_entry_with_thresholds(
                     polarity="positive",
                     metric="price_to_sma50",
                     value=round(sma50, 6),
-                    threshold="0.98–1.08",
+                    threshold=f"0.98–{bands.sma:.2f}",
                     message="Price is in the pre-registered SMA50 readiness band.",
                 )
             )
@@ -1210,7 +1228,7 @@ def _build_entry_with_thresholds(
     # M1 evidence completeness: the near-miss bands [0.97, 0.98) and
     # (1.08, 1.10] block ENTRY_READY (band 0.98-1.08) but were silent (CRM).
     if sma50 is not None and (
-        (0.97 <= sma50 < 0.98) or (1.08 < sma50 <= 1.10)
+        (0.97 <= sma50 < 0.98) or (bands.sma < sma50 <= 1.10)
     ):
         risks.append(
             _item(
@@ -1219,13 +1237,13 @@ def _build_entry_with_thresholds(
                 polarity="negative",
                 metric="price_to_sma50",
                 value=round(sma50, 6),
-                threshold="0.98–1.08",
-                message="Price is outside the 0.98–1.08 SMA50 readiness band.",
+                threshold=f"0.98–{bands.sma:.2f}",
+                message=f"Price is outside the 0.98–{bands.sma:.2f} SMA50 readiness band.",
             )
         )
 
     if return_20d is not None:
-        if -0.03 <= return_20d <= 0.12:
+        if -0.03 <= return_20d <= bands.ret:
             positives.append(
                 _item(
                     code="return_20d_ready_band",
@@ -1233,7 +1251,7 @@ def _build_entry_with_thresholds(
                     polarity="positive",
                     metric="return_20d",
                     value=round(return_20d, 6),
-                    threshold="-3% to +12%",
+                    threshold=f"-3% to {bands.ret:+.0%}",
                     message="Recent momentum is positive/controlled rather than chased.",
                 )
             )
@@ -1256,7 +1274,7 @@ def _build_entry_with_thresholds(
     # M1 evidence completeness: 20d momentum outside -3%..+12% but not above
     # the overextension gate blocks ENTRY_READY yet was silent (CRM).
     if return_20d is not None and (
-        return_20d < -0.03 or (0.12 < return_20d <= overextended_return20_gt)
+        return_20d < -0.03 or (bands.ret < return_20d <= overextended_return20_gt)
     ):
         risks.append(
             _item(
@@ -1265,8 +1283,8 @@ def _build_entry_with_thresholds(
                 polarity="negative",
                 metric="return_20d",
                 value=round(return_20d, 6),
-                threshold="-3% to +12%",
-                message="20d momentum is outside the -3% to +12% readiness band.",
+                threshold=f"-3% to {bands.ret:+.0%}",
+                message=f"20d momentum is outside the -3% to {bands.ret:+.0%} readiness band.",
             )
         )
 
@@ -1306,7 +1324,8 @@ def _build_entry_with_thresholds(
                 metric="return_60d",
                 value=round(return_60d, 6),
                 threshold=">=0% for ENTRY_READY",
-                message="60d return is negative and blocks ENTRY_READY.",
+                message=("60d trend warning during recovery." if bands.waive(sma50, return_20d, return_60d)
+                         else "60d return is negative and blocks ENTRY_READY."),
             )
         )
 
@@ -1465,7 +1484,7 @@ def _build_entry_with_thresholds(
         range_position is not None
         and return_20d is not None
         and range_position >= 0.95
-        and return_20d > 0.08
+        and return_20d > bands.high
     ):
         overextension_reasons.append(
             f"52w range position {range_position * 100:.0f}% with 20d "
@@ -1478,11 +1497,11 @@ def _build_entry_with_thresholds(
         sma200 is not None
         and sma200 >= 1.00
         and sma50 is not None
-        and 0.98 <= sma50 <= 1.08
+        and 0.98 <= sma50 <= bands.sma
         and return_20d is not None
-        and -0.03 <= return_20d <= 0.12
+        and -0.03 <= return_20d <= bands.ret
         and return_60d is not None
-        and return_60d >= 0.0
+        and (return_60d >= 0.0 or bands.waive(sma50, return_20d, return_60d))
         and relative_strength is not None
         and relative_strength >= ready_rs60_min
         and drawdown is not None
@@ -1504,6 +1523,7 @@ def _build_entry_with_thresholds(
         state = EntryState.WATCH_BREAKOUT
 
     gate_results = _build_v1_gate_results(
+        bands=bands,
         policy_version=ENTRY_POLICY_VERSION,
         market_dt=market_dt,
         runtime_dt=runtime_dt,
@@ -1565,6 +1585,7 @@ def _sma50_to_sma200_ratio(
 def _v2_core_uptrend_ready_except_extension(
     metrics: Mapping[str, Any],
     *,
+    bands: _Bands = _Bands(),
     ready_rs60_min: float,
     overextended_return20_gt: float,
 ) -> bool:
@@ -1592,7 +1613,7 @@ def _v2_core_uptrend_ready_except_extension(
         and ratio >= ENTRY_V2_MA_ALIGNMENT_MIN
         and (days_below is None or days_below <= 3)
         and return_60d is not None
-        and return_60d >= 0.0
+        and (return_60d >= 0.0 or bands.waive(sma50, return_20d, return_60d))
         and relative_strength is not None
         and relative_strength >= ready_rs60_min
         and drawdown is not None
@@ -1603,7 +1624,7 @@ def _v2_core_uptrend_ready_except_extension(
         and sma50 >= 0.98
         and return_20d is not None
         and return_20d >= -0.03
-        and (sma50 > 1.08 or return_20d > 0.12)
+        and (sma50 > bands.sma or return_20d > bands.ret)
     )
 
 
@@ -1622,10 +1643,16 @@ def build_entry_quality_v2(
     WATCH_BREAKOUT near-vs-lagging differentiation (0.10 score penalty for
     lagging structure only).
     """
+    return _entry_v2(metrics, decision_date=decision_date, market_asof=market_asof,
+                     runtime_reference_date=runtime_reference_date, bands=_Bands())
+
+
+def _entry_v2(metrics: Mapping[str, Any], *, decision_date, market_asof,
+              runtime_reference_date, bands: _Bands) -> EntryDecision:
     ready_rs60_min = -0.03
     overextended_return20_gt = 0.15
     base = _build_entry_with_thresholds(
-        metrics,
+        metrics, bands=bands,
         decision_date=decision_date,
         market_asof=market_asof,
         ready_rs60_min=ready_rs60_min,
@@ -1673,7 +1700,7 @@ def build_entry_quality_v2(
 
     ma_alignment_ok = ratio is not None and ratio >= ENTRY_V2_MA_ALIGNMENT_MIN
     if state is EntryState.WATCH_BREAKOUT and _v2_core_uptrend_ready_except_extension(
-        metrics,
+        metrics, bands=bands,
         ready_rs60_min=ready_rs60_min,
         overextended_return20_gt=overextended_return20_gt,
     ):
