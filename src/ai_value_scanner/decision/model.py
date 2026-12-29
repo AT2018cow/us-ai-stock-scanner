@@ -80,6 +80,7 @@ class EntryGateResult:
     reason: str
     policy_version: str
     components: tuple[EntryGateResult, ...] = ()
+    raw_observed: float | None = None
 
     def __post_init__(self) -> None:
         if self.status not in {
@@ -187,6 +188,7 @@ def _gate_result_to_dict(item: EntryGateResult) -> dict[str, Any]:
         "blocking": item.blocking,
         "metric": item.metric,
         "observed": item.observed,
+        **({"raw_observed": item.raw_observed} if item.raw_observed is not None else {}),
         "target": item.target,
         "reason": item.reason,
         "policy_version": item.policy_version,
@@ -202,6 +204,7 @@ def _gate_result_from_dict(payload: Mapping[str, Any]) -> EntryGateResult:
         blocking=bool(payload.get("blocking", False)),
         metric=None if payload.get("metric") is None else str(payload["metric"]),
         observed=payload.get("observed"),
+        raw_observed=payload.get("raw_observed"),
         target=str(payload.get("target") or ""),
         reason=str(payload.get("reason") or ""),
         policy_version=str(payload.get("policy_version") or ""),

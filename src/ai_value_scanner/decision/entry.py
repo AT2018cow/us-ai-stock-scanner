@@ -112,6 +112,7 @@ def _gate(
     reason: str,
     policy_version: str,
     components: tuple[EntryGateResult, ...] = (),
+    raw_observed: float | None = None,
 ) -> EntryGateResult:
     return EntryGateResult(
         gate_key=gate_key,
@@ -120,6 +121,7 @@ def _gate(
         blocking=blocking,
         metric=metric,
         observed=observed,
+        raw_observed=raw_observed,
         target=target,
         reason=reason,
         policy_version=policy_version,
@@ -419,7 +421,7 @@ def _build_v1_gate_results(
                 status="PASS" if sma50_ok else "BLOCK",
                 blocking=not sma50_ok,
                 metric="price_to_sma50",
-                observed=round(sma50, 6),
+                observed=round(sma50, 6), raw_observed=sma50,
                 target="0.98x-1.08x",
                 reason=sma50_reason,
                 policy_version=policy_version,
@@ -460,7 +462,7 @@ def _build_v1_gate_results(
                 status="PASS" if ret20_ok else "BLOCK",
                 blocking=not ret20_ok,
                 metric="return_20d",
-                observed=round(return_20d, 6),
+                observed=round(return_20d, 6), raw_observed=return_20d,
                 target="-3% to +12%",
                 reason=ret20_reason,
                 policy_version=policy_version,
@@ -490,7 +492,7 @@ def _build_v1_gate_results(
                 status="PASS" if ret60_ok else "BLOCK",
                 blocking=not ret60_ok,
                 metric="return_60d",
-                observed=round(return_60d, 6),
+                observed=round(return_60d, 6), raw_observed=return_60d,
                 target=">= 0%",
                 reason=(
                     f"60d return at {_fmt_pct(return_60d)}."
@@ -524,7 +526,7 @@ def _build_v1_gate_results(
                 status="PASS" if rs_ok else "BLOCK",
                 blocking=not rs_ok,
                 metric="relative_strength_60d_qqq",
-                observed=round(relative_strength, 6),
+                observed=round(relative_strength, 6), raw_observed=relative_strength,
                 target=f">= {ready_rs60_min:.1%}",
                 reason=(
                     f"60d RS vs QQQ at {_fmt_pct(relative_strength)}."

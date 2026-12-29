@@ -24,6 +24,9 @@ from ..decision.model import ActionState, stock_decisions_from_jsonl
 from ..decision.research_workflow import ResearchArchive, build_research_day, prior_session
 from .publication import read_latest_publication, validate_publication_reports
 from .review_brief import judgment
+from ..decision.momentum_watch import screen
+from ..decision.research_workflow import comparable_archives
+from .momentum_watch import displayed_symbols, render_audit, render_watch
 
 
 _TAGS = set("p h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tr th td b strong em code pre "
@@ -67,6 +70,25 @@ html[data-theme="dark"]{{{_DARK_COLORS}}}
 _JUMPS = """
 (() => {
     const report = document.getElementById('report-scroll');
+    const filters = document.getElementById('watch-controls');
+    if (filters) {
+        filters.hidden = false;
+        filters.addEventListener('change', () => {
+            const grade = filters.querySelector('input').checked;
+            const shape = filters.querySelector('select').value;
+            let visible = 0;
+            report.querySelectorAll('[data-shape]').forEach(row => {
+                row.hidden = (grade && row.dataset.grade !== 'A') || (!!shape && row.dataset.shape !== shape);
+                if (!row.hidden) visible++;
+            });
+            filters.querySelector('output').textContent = visible + ' 只';
+            const rest = document.getElementById('watch-rest');
+            if (rest) {
+                rest.hidden = !rest.querySelector('tr[data-shape]:not([hidden])');
+                rest.open = !rest.hidden && !!(grade || shape);
+            }
+        });
+    }
     report.addEventListener('click', event => {
         const button = event.target.closest('button[data-jump]');
         if (!button) return;
@@ -205,7 +227,7 @@ def render_portable_report(
 
 
 def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArchive | None,
-                history: Path, penalties: tuple[float, ...]) -> dict:
+                history: Path, penalties: tuple[float, ...], screens) -> dict:
     day = snapshot.parent.name
     manifest = current.manifest
     daily = (snapshot / "action_list.md").read_text(encoding="utf-8")
@@ -239,8 +261,17 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
         path.write_text(page, encoding="utf-8")
 
     csv_text = short_csv.decode("utf-8") if short_csv is not None else None
-    save(stage / "daily.html", "日报", _body(daily, load_detail=load_detail, short_csv=csv_text))
-    save(stage / "weekly.html", "周报", _body(weekly, load_detail=load_detail, short_csv=csv_text))
+    watch = render_watch(screens)
+    for filename, title, source in (("daily.html", "日报", daily), ("weekly.html", "周报", weekly)):
+        body = _body(source, load_detail=load_detail, short_csv=csv_text)
+        links = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
+        supplement = watch
+        if filename == "weekly.html":
+            links += '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>'
+            supplement += render_audit(screens)
+        body.insert(0, BeautifulSoup(links, "html.parser"))
+        body.append(BeautifulSoup(supplement, "html.parser"))
+        save(stage / filename, title, body)
     if short_csv is not None:
         (stage / "short_candidates.csv").write_bytes(short_csv)
     for relative, source in sorted(detail_sources.items()):
@@ -555,9 +586,26 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
         with TemporaryDirectory(dir=output, prefix=".render-") as temp:
             stage = Path(temp)
 
+            summaries = {}
+
             def export(token: str, archive: ResearchArchive) -> dict:
                 previous = load_history(prior_session(token))
-                return _export_day(root / token / "production", archive, previous, stage / "history", penalties)
+                window = []
+                item = archive
+                for _ in range(20):
+                    if item.day in summaries:
+                        window.extend(summaries[item.day][:20-len(window)])
+                        break
+                    source = root / item.day / "production" / "action_list.md"
+                    window.append(screen(item.day, item.decisions, item.daily,
+                                         displayed_symbols(source.read_text(encoding="utf-8"))))
+                    older = load_history(prior_session(item.day))
+                    if not comparable_archives(item, older):
+                        break
+                    item = older
+                summaries[token] = window
+                return _export_day(root / token / "production", archive, previous,
+                                   stage / "history", penalties, window)
 
             if include_history:
                 for folder in sorted(root.iterdir()):
