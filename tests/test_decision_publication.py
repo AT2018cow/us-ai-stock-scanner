@@ -421,6 +421,11 @@ class PublicationTests(unittest.TestCase):
             self.assertTrue(controls)
             self.assertTrue(all(control["data-jump"] in ids for control in controls))
             if page in {"daily.html", "weekly.html"}:
+                self.assertEqual(report.find("h2").parent.get("id"), "momentum-watch")
+                self.assertIsNotNone(report.select_one("#momentum-watch ~ h2"))
+                self.assertEqual(controls[0]["data-jump"], "momentum-watch")
+                quick = report.select_one('button[data-jump^="card-"]').parent
+                self.assertEqual(quick.button["data-jump"], "momentum-watch")
                 inline = report.select_one("details.inline-report")
                 self.assertEqual(inline.summary.get_text(), "Full Report · AAA")
                 self.assertIn("Detailed Report", inline.h1.get_text())

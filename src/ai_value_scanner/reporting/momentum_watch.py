@@ -17,6 +17,7 @@ def table(headers, rows):
     return f'<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>'
 
 
+WATCH_CARD_COUNT = 15
 LABELS = {"BREAKOUT": "强势突破", "RECOVERY": "强势修复", "LEADER": "持续领涨"}
 
 
@@ -57,15 +58,15 @@ def render_watch(days):
         value = '未知' if r.valuation is None else f'{r.valuation:.2f}'
         metrics = f'SMA50 {r.sma:.2f}× · 60日 {r.r60:+.1%} · RS60 {r.rs:+.1%} · 质量 {r.quality:.3f} · 估值 {value}'
         risk = f'{r.entry} / {r.action} · 阻断项 ' + ('、'.join(r.blockers) or '无')
-        if i <= 10:
+        if i <= WATCH_CARD_COUNT:
             parts.append(f'<details {attr}><summary><b>{escape(label)}</b> · {note}</summary>'
                          f'<p>{metrics}</p><p>{escape(risk)}</p></details>')
         else:
-            if i == 11:
-                parts.append(f'<details id="watch-rest"><summary>展开其余 {count-10} 只</summary>'
+            if i == WATCH_CARD_COUNT + 1:
+                parts.append(f'<details id="watch-rest"><summary>展开其余 {count - WATCH_CARD_COUNT} 只</summary>'
                              '<table><thead><tr><th>标的与形态</th><th>动量与质量</th><th>正式判定</th></tr></thead><tbody>')
             parts.append(f'<tr {attr}><td>{escape(label)} · {note}</td><td>{metrics}</td><td>{escape(risk)}</td></tr>')
-    if count > 10:
+    if count > WATCH_CARD_COUNT:
         parts.append('</tbody></table></details>')
     return ''.join(parts) + '</section>'
 

@@ -264,13 +264,29 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
     watch = render_watch(screens)
     for filename, title, source in (("daily.html", "日报", daily), ("weekly.html", "周报", weekly)):
         body = _body(source, load_detail=load_detail, short_csv=csv_text)
-        links = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
-        supplement = watch
+        # Keep the header and its navigation above the watch, without separating
+        # an Action List heading from the preceding scroll target.
+        header = body.select_one("h1 + ul")
+        links = header.select("li > button[data-jump]:first-of-type") if header else []
+        watch_link = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
+        if header:
+            header.insert_after(BeautifulSoup(watch, "html.parser"))
+        else:
+            body.insert(0, BeautifulSoup(watch, "html.parser"))
+        # Both the section index and Quick Jump follow the reading order.
+        for first in links:
+            first.insert_before(BeautifulSoup(watch_link, "html.parser"), " · ")
+        if not links:
+            body.insert(0, BeautifulSoup(watch_link, "html.parser"))
         if filename == "weekly.html":
-            links += '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>'
-            supplement += render_audit(screens)
-        body.insert(0, BeautifulSoup(links, "html.parser"))
-        body.append(BeautifulSoup(supplement, "html.parser"))
+            audit_link = BeautifulSoup(
+                '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>', "html.parser")
+            if links:
+                links[-1].parent.append(" · ")
+                links[-1].parent.append(audit_link)
+            else:
+                body.insert(1, audit_link)
+            body.append(BeautifulSoup(render_audit(screens), "html.parser"))
         save(stage / filename, title, body)
     if short_csv is not None:
         (stage / "short_candidates.csv").write_bytes(short_csv)
