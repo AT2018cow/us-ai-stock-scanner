@@ -1,7 +1,8 @@
 """English period view over sealed daily decisions, newest session first."""
-from collections import defaultdict
-from dataclasses import dataclass, field
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field, replace
 from html import escape
+from itertools import groupby
 
 from ..fundamentals.accounting import finite_number
 from ..decision.momentum_watch import Screen, industries, persistent, screen
@@ -10,6 +11,9 @@ from ..decision.review import issuer_cik
 from .daily_snapshot import evidence, jump, label, market_label, score
 from .momentum_watch import WATCH_CARD_COUNT, displayed_symbols, table
 from .short_research import load_short_snapshot
+
+
+WINDOWS = (5, 20, 60, 120)
 
 
 @dataclass
@@ -58,7 +62,7 @@ def period(end, lookup):
     """Mark holes explicitly. Only adjacent, ordered, policy-compatible archives can connect."""
     dates, sessions = [], []
     token = end
-    for _ in range(20):
+    for _ in range(max(WINDOWS)):
         dates.append(token)
         sessions.append(lookup(token))
         token = prior_session(token)
@@ -174,8 +178,15 @@ def history(days, dates):
             '20D is trailing momentum, not a period return.</p>' + ''.join(parts) + '</details>')
 
 
-def sector_review(days):
-    groups, _, unknown, missing = industries([days[0].view])
+def sector_review(days, *, strict_sic=False):
+    view = days[0].view
+    excluded = 0
+    if strict_sic:
+        valid, _, excluded = issuer_groups(view)
+        # Filter before picking a representative share or applying the five-company floor.
+        view = replace(view, rows={s: r for s, r in view.rows.items() if not r.cik or r.cik in valid})
+    groups, _, unknown, missing = industries([view])
+    coverage = "Missing or conflicting SIC" if strict_sic else "Missing SIC"
     rows = []
     for code, n, hits, median, _, _, _ in groups:
         # Compare only issuers with a known industry and presence throughout.
@@ -195,7 +206,7 @@ def sector_review(days):
             'One share class per issuer, at least five A/B issuers. Net change uses continuous issuers only.</p>' +
             (table(["SIC", "Watch", "Net / matched", "Median 20D", "Examples"], rows)
              if rows else "<p>No eligible groups.</p>") +
-            f'<p class="note">Missing SIC · {unknown} issuers. Missing CIK · {missing} symbols.</p>')
+            f'<p class="note">{coverage} · {unknown + excluded} issuers. Missing CIK · {missing} symbols.</p>')
 
 
 def audit(days):
@@ -234,6 +245,135 @@ def audit(days):
             f'{names(recurring) if recurring is not None else "Unknown"}</p>')
 
 
+def missing_ranges(dates, days):
+    ranges = []
+    for missing, group in groupby(zip(dates, days), key=lambda pair: pair[1] is None):
+        if missing:
+            tokens = [date for date, _ in group]
+            ranges.append(tokens[0] if len(tokens) == 1 else f"{tokens[-1]} – {tokens[0]}")
+    return ", ".join(reversed(ranges))
+
+
+def issuer_groups(view):
+    """Map each unambiguous issuer to one SIC and count any watched share."""
+    codes = defaultdict(set)
+    watched = set(view.watch)
+    hits = set()
+    for row in view.rows.values():
+        if row.cik:
+            codes[row.cik].add(row.industry)
+            if row.symbol in watched:
+                hits.add(row.cik)
+    valid = {c: next(iter(v)) for c, v in codes.items() if len(v) == 1 and "" not in v}
+    return valid, hits, len(codes) - len(valid)
+
+
+def rotation(days):
+    title = "<h3>Industry Rotation</h3>"
+    if not connected(days):
+        return title + "<p>Period change · Unknown. Current breadth only.</p>" + sector_review(days, strict_sic=True)
+    start, old, bad_start = issuer_groups(days[-1].view)
+    end, new, bad_end = issuer_groups(days[0].view)
+    groups = defaultdict(set)
+    for cik, code in start.items():
+        if end.get(cik) == code:
+            groups[code].add(cik)
+    changes = []
+    for code, members in groups.items():
+        n = len(members)
+        if n >= 5:
+            a, b = len(members & old), len(members & new)
+            if a != b:
+                changes.append(((b - a) / n, code, f"{a}/{n}", f"{b}/{n}"))
+    parts = [title, "<p>Watch share among A/B issuers matched at both endpoints by CIK and SIC "
+             "(minimum five). Not a measure of fund flows or continuous membership.</p>",
+             f"<p>Missing or conflicting SIC · {bad_start} at start, {bad_end} at end. "
+             f"Matched issuers · {sum(map(len, groups.values()))}.</p>"]
+    changes.sort(key=lambda row: (-abs(row[0]), row[1]))
+    for sign, label_text in ((1, "Expanding"), (-1, "Contracting")):
+        rows = [(code, a, b, f"{delta*100:+.1f} pp") for delta, code, a, b in changes if sign*delta > 0]
+        parts.append(table([label_text + " · SIC", "Start", "End", "Change"], rows[:5])
+                     if rows else f"<p>{label_text} · No verified changes</p>")
+    return "".join(parts)
+
+
+def segments(days, symbol, links):
+    """Newest first. A gap for this security also breaks its own observation run."""
+    run = []
+    identity = None
+    for i, day in enumerate(days):
+        cik = symbol_id(day, symbol)
+        if run and (not links[i] or cik != identity):
+            yield identity, run
+            run = []
+        if cik:
+            identity = cik
+            run.append(day)
+    if run:
+        yield identity, run
+
+
+def ranked_table(headers, rows):
+    if not rows:
+        return "<p>No verified matches</p>"
+    return table(headers, rows[:10]) + fold("More results", headers, rows[10:])
+
+
+def long_summary(days):
+    n = len(days)
+    links = [False] + [bool(a and b and comparable_archives(a.archive, b.archive))
+                       for a, b in zip(days, days[1:])]
+    leaders, audit_rows, dates, unknown = [], [], [], []
+    candidates = set()
+    for day in days:
+        if day:
+            for s in sorted(set(day.view.watch) | day.view.reference):
+                candidates.add(s)
+                if not symbol_id(day, s):
+                    unknown.append((day.date, s, "Issuer or decision unavailable"))
+    for s in sorted(candidates):
+        shown = set()
+        for cik, run in segments(days, s, links):
+            key = (s, cik)
+            span = f"{run[-1].date} – {run[0].date}"
+            observed = len(run)
+            watch = sum(s in d.view.watch for d in run)
+            if watch and cik not in shown:
+                shown.add(cik)
+                daily = sum(s in d.view.daily for d in run)
+                leaders.append(((-watch, daily, *key), (s, f"{watch}/{observed}", f"{daily}/{observed}",
+                                                        f"{observed}/{n}", span, cik)))
+            hits = [d for d in run if s in d.view.reference]
+            if not hits:
+                continue
+            off = [d for d in hits if s not in d.view.daily]
+            missed = [d for d in off if s not in d.view.extra and s not in d.view.watch]
+            counts = Counter(g for d in off for g in set(d.view.rows[s].blockers))
+            top = min(counts, key=lambda g: (-counts[g], g)) if counts else None
+            reason = f"{label(top)} × {counts[top]}" if top else "—"
+            row = (s, len(hits), len(off), len(missed), sum(s in d.view.capacity for d in off),
+                   reason, span, cik)
+            audit_rows.append(((-len(missed), -len(off), -len(hits), *key), row))
+            dates.append((s, cik, span, *(", ".join(d.date for d in group) or "—"
+                                         for group in (hits, off, missed))))
+    return "".join([
+        "<h3>Persistent Leaders</h3><p>For research only. Not an entry signal. "
+        "Latest continuous segment with a full-watch hit per security, including exits. "
+        "Watch and Daily counts use observed sessions only.</p>",
+        ranked_table(["Stock", "Watch", "Daily", "Observed", "Segment", "CIK"],
+                     [row for _, row in sorted(leaders)]),
+        rotation(days),
+        "<h3>Coverage Audit</h3><p>Ref · A/B names in the top decile of valid 20-day returns. "
+        "Off Daily · reference days outside the daily list. Missed · also absent from original extras "
+        "and the full watch. Priority counts off-list priority days. Blockers show frequency, not cause. "
+        "Each row covers one continuous segment.</p>",
+        ranked_table(["Stock", "Ref", "Off Daily", "Missed", "Priority", "Top blocker", "Segment", "CIK"],
+                     [row for _, row in sorted(audit_rows, key=lambda item: item[0])]),
+        fold("Reference dates", ["Stock", "CIK", "Segment", "Ref", "Off Daily", "Missed"], dates),
+        fold("Unknown watch or reference observations", ["Session", "Stock", "Reason"], unknown),
+    ])
+
+
 def window(dates, days):
     n = len(days)
     current = days[0].view
@@ -242,7 +382,7 @@ def window(dates, days):
     changes = transitions(days)
     complete = connected(days)
     always, emerging, unresolved = [], [], []
-    if complete:
+    if complete and n <= 20:
         for s in current.watch:
             cik = symbol_id(days[0], s)
             if not cik or not all(symbol_id(d, s) == cik for d in days):
@@ -255,7 +395,7 @@ def window(dates, days):
     parts = [f'<section class="period range-{n}"><h2>{dates[-1]} – {dates[0]}</h2>',
              f'<p>{n-len(missing)}/{n} sessions · {pairs}/{n-1} comparable daily pairs</p>']
     if missing:
-        parts.append(f'<p class="alert">Missing or unavailable · {names(missing)}</p>')
+        parts.append(f'<p class="alert">Missing or unavailable · {escape(missing_ranges(dates, days))}</p>')
     if not complete:
         parts.append('<p>Incomplete window. No transitions across gaps, incompatible policies or reversed clocks.</p>')
     totals = [(d.date, len(d.view.watch), len(d.view.daily), len(d.downside) if d.downside is not None else "N/A",
@@ -264,6 +404,22 @@ def window(dates, days):
         f"<div><b>{value}</b>{title}</div>" for title, value in (
             ("Watch now", len(current.watch)), ("Watch entries", len(changes["Joined watch"]) if pairs else "N/A"),
             ("Daily changes", len(changes["Daily list"]) if pairs else "N/A"))) + "</div>")
+
+    def events(key):
+        rows = changes[key]
+        return fold(key, ["Session", "Stock", "Event"], rows) if rows else (
+            f'<p class="note">{key} · No verified events</p>')
+
+    if n > 20:
+        parts.extend([long_summary(days), "<h3>Daily Action List &amp; Downside Research</h3>",
+                      "<p>Verified adjacent sessions only. Roles can overlap. Downside requires two "
+                      "completed screens. N/A indicates no completed screen.</p>",
+                      fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals),
+                      events("Daily list"), events("Action"), events("Across lists"), events("Downside"),
+                      events("Joined watch"), events("Left watch"), events("Unknown"),
+                      jump("top", "Back to top"), "</section>"])
+        return "".join(parts)
+
     parts.append(fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals))
     parts.append('<p class="note">Entries and daily list moves count verified events, including repeat visits.</p>')
     parts.append('<h3>Momentum Watch</h3><p>For research only. Not an entry signal. '
@@ -275,11 +431,6 @@ def window(dates, days):
 
     if unresolved:
         parts.append(f'<p class="alert">Continuity · Unknown · {names(unresolved)}</p>')
-
-    def events(key):
-        rows = changes[key]
-        return fold(key, ["Session", "Stock", "Event"], rows) if rows else (
-            f'<p class="note">{key} · No verified events</p>')
 
     parts.extend([events("Joined watch"), events("Left watch"), "<h3>Daily Action List</h3>",
                   events("Daily list"), events("Action"), "<h3>Cross-list activity</h3>",
@@ -297,12 +448,12 @@ def window(dates, days):
 def render(current, dates, days, original):
     parts = ['<header id="top" tabindex="-1"><h1>Trend Review</h1></header>',
              '<div class="periods">']
-    for n in (5, 20):
+    for n in WINDOWS:
         checked = " checked" if n == 5 else ""
-        parts.append(f'<input type="radio" id="period-{n}" name="window"{checked}>'
-                     f'<label for="period-{n}">{n} sessions</label>')
+        parts.append(f'<input type="radio" id="period-{n}" name="window" aria-label="{n} sessions"{checked}>'
+                     f'<label for="period-{n}">{n}<span> sessions</span></label>')
     parts.append(jump("weekly", "Weekly list"))
-    for n in (5, 20):
+    for n in WINDOWS:
         parts.append(window(dates[:n], days[:n]))
     parts.append('</div>')
     symbols = current.manifest["weekly_symbols"]
@@ -332,7 +483,13 @@ text-align:center;font-size:.78rem}
 .highlights b{display:block;font-size:1.45rem;color:var(--link)}
 .periods>label{display:inline-block;padding:.55rem .4rem;cursor:pointer;margin-right:.5rem}
 .periods>input:checked+label{color:var(--accent);font-weight:bold;border-bottom:2px solid}
-#period-5:checked~.range-20,#period-20:checked~.range-5{display:none}
+.period:is(.range-60,.range-120) td{white-space:normal;min-width:3rem;max-width:22rem}
+.periods>label{white-space:nowrap}
+@media(max-width:720px){
+.periods>label{font-size:.85rem;padding-inline:.15rem;margin-right:.25rem}
+.periods>label span{display:none}
+.periods>label::after{content:"D"}
+}
 .period h2{font-size:1.05rem}
 .period h3{font-size:1.13rem;border-top:1px solid var(--border);padding-top:1rem}
 .period p,.period table{font-size:.88rem}
@@ -342,3 +499,5 @@ text-align:center;font-size:.78rem}
 .period table tbody tr:hover{background:var(--panel)}
 .period summary,#weekly>summary{font-weight:600}
 """
+
+STYLE += "".join(f"#period-{n}:checked ~ .period:not(.range-{n}){{display:none}}" for n in WINDOWS)

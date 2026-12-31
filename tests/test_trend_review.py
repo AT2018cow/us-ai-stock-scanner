@@ -54,7 +54,8 @@ class TrendTests(unittest.TestCase):
 
     def test_windows_and_incomplete_history(self):
         dates, days = period(NEXT, sample)
-        self.assertEqual(len(dates), 20)
+        self.assertEqual(len(dates), 120)
+        dates, days = dates[:20], days[:20]
         self.assertIn("Present every session · AAA", window(dates, days))
         self.assertIn("Top 10", window(dates, days))
         self.assertIn("Top 15", window(dates, days))
@@ -117,3 +118,67 @@ class TrendTests(unittest.TestCase):
         before.downside = {"AAA": "0000000001"}
         now.downside = None
         self.assertFalse(transitions([now, before])["Across lists"])
+
+    def test_long_windows_include_exits_and_rank_sixteen(self):
+        dates, days = period(NEXT, sample)
+        days[0] = sample(NEXT, formal=True)
+        days[1].view.watch[:0] = [f"X{i}" for i in range(15)]
+        for n in (60, 120):
+            html = window(dates[:n], days[:n])
+            self.assertIn(f"AAA</td><td>{n-1}/{n}</td><td>1/{n}", html)
+            self.assertIn("Unknown watch or reference observations", html)
+            self.assertNotIn("Stock histories", html)
+        days[5:7] = [None, None]
+        days[2].view.identities["AAA"] = "0000000002"
+        html = window(dates, days)
+        self.assertIn(f"{dates[6]} – {dates[5]}", html)
+        self.assertIn("AAA</td><td>1/2</td><td>1/2</td><td>2/120", html)
+        self.assertIn("Period change · Unknown", html)
+        self.assertIn("0000000002", html)
+
+    def test_long_audit_separates_coverage_from_off_list(self):
+        from ai_value_scanner.reporting.trend_review import long_summary
+        _, days = period(NEXT, sample)
+        days[0] = sample(NEXT, formal=True)
+        days[1].view.watch.clear()
+        days[1].view.extra.add("AAA")
+        days[3].view.watch.clear()
+        days[3].view.capacity.add("AAA")
+        days[4].view.identities["AAA"] = None
+        html = long_summary(days[:5])
+        self.assertIn("AAA</td><td>4</td><td>3</td><td>1</td><td>1", html)
+        self.assertIn("Unknown watch or reference observations", html)
+        for day in days:
+            day.view.reference.clear()
+            day.view.watch.clear()
+        self.assertEqual(long_summary(days).count("No verified matches"), 2)
+
+    def test_rotation_counts_issuers_across_classes_and_both_directions(self):
+        from ai_value_scanner.reporting.trend_review import rotation
+        before, now = sample(prior_session(NEXT)), sample(NEXT)
+        for day, breadth in ((before, 2), (now, 5)):
+            row = day.view.rows["AAA"]
+            day.view.rows = {str(i): replace(row, symbol=str(i), cik=str(i)) for i in range(20)}
+            day.view.rows["B"] = replace(row, symbol="B", cik="0")
+            day.view.watch = [str(i) for i in range(breadth)]
+            day.view.watch.append("B")
+        self.assertIn("+15.0 pp", rotation([now, before]))
+        before.view.watch, now.view.watch = now.view.watch, before.view.watch
+        self.assertIn("-15.0 pp", rotation([now, before]))
+        now.view.rows = {str(i): now.view.rows[str(i)] for i in range(4)}
+        self.assertNotIn(" pp", rotation([now, before]))
+
+    def test_incomplete_rotation_excludes_conflicting_issuer_before_minimum(self):
+        from ai_value_scanner.reporting.trend_review import rotation
+        day = sample(NEXT)
+        rows = day.view.rows
+        for i in range(2, 6):
+            rows[str(i)] = replace(rows["AAA"], symbol=str(i), cik=str(i))
+        rows["B"] = replace(rows["AAA"], symbol="B", industry="99")
+        for n in (60, 120):
+            html = rotation([day] + [None] * (n - 1))
+            self.assertIn("No eligible groups", html)
+            self.assertIn("Missing or conflicting SIC · 1", html)
+        rows["6"] = replace(rows["AAA"], symbol="6", cik="6")
+        self.assertIn("0/5", rotation([day, None]))
+        self.assertIn("AAA", day.view.rows)

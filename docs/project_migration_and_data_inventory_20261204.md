@@ -168,7 +168,7 @@
    - （按需）`data/flow/`、实际使用的前向台账及其他未跟踪输入
    - （可选，减少联网和预热）`cache/alpaca_sip/`、`cache/facts_*.json`、`cache/facts_meta_*.json`、`cache/submissions_*.json`、`cache/parsed_fund_*.json` 与 `cache/sec_pending_streaks.json`（跳过 `cache/alpaca/`，约 3.40 GiB）
 
-   **v2.4.0 补充**。迁移时保留 `outputs/decisions/latest_production.json` 及对应日期的完整 `production/` 目录，并一并保留历史决策目录。Daily Snapshot 的宽限留榜标记需要可比的上期证据。Trend Review 的完整 20 日窗口需要含报告日在内连续 20 个交易日的有效正式 SIP 归档。若要回看更早日期的完整区间，还需保留该日期之前的归档。建议尽量长期保留，空间有限时可将最近 60 个交易日作为本机留存参考，更早归档另行备份。60 日是维护建议，不是运行门槛。
+   **阅读报告归档**。迁移时保留 `outputs/decisions/latest_production.json` 及对应日期的完整 `production/` 目录，并一并保留历史决策目录。Daily Snapshot 的宽限留榜标记需要可比的上期证据。Trend Review 的完整 120 日窗口需要含报告日在内连续 120 个交易日的有效正式 SIP 归档。若要回看更早日期的完整区间，还需保留该日期之前的归档。建议长期保留。仅保留 60 个交易日也能导出，但 120 日窗口将缺少更早记录。
 
 4. **重建离线阅读报告**（无需迁移 `outputs/reports/`）：
    ```bash
@@ -176,7 +176,7 @@
    ```
    导出器只重建通过校验的生产 SIP 归档。2026-12-04 使用隔离副本实测重建 19 期（2026-11-06 至 2026-12-03）；36 期决策目录中的其他 17 期仍应作为历史快照保留。损坏或不符合要求的历史归档会被跳过并记录警告，应检查导出日志。
 
-   在新机器打开 `weekly.html`，分别检查 **5 sessions** 和 **20 sessions** 的日期、覆盖数及缺档提示。与迁移前同一报告日比较。缺档时先检查原始决策目录，重新导出无法补造缺失的快照。只更新最近一期也会读取窗口内的历史数据。
+   在新机器打开 `weekly.html`，分别检查 **5 / 20 / 60 / 120 sessions** 的日期、覆盖数及缺档提示。与迁移前同一报告日比较。缺档时先检查原始决策目录，重新导出无法补造缺失的快照。只更新最近一期也会读取窗口内的历史数据。
 
 5. **在新机器浏览器导入个人笔记**：打开新的 `outputs/reports/review.html` 导入第 1 步导出的 JSON。
 6. **若未拷贝 `cache/`，执行一次 SEC 预热**：

@@ -6,6 +6,7 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [Trend Review 长周期分析 · 两个 Goal 实施与验收方案](agent_specs/trend_review_long_windows_20261231.md) — Goal 1 已实现 60/120 日观察、行业与遗漏分析，已修复复审问题。Goal 2 未启动。
 - [v2.4.0 发布说明](releases/v2.4.0.md) — 英文日报、5/20 日区间周报及历史归档升级。
 - [Daily Snapshot 与 Trend Review 实施与验收记录](agent_specs/snapshot_and_trend_reports_20261231.md) — 英文点报告、区间报告及分阶段验收。
 - [强势股发现与选股覆盖提升 · 三个 Goal 实施计划](agent_specs/momentum_watch_goals_20261229.md) · [Goal 1 研究与验收](momentum_watch_20261229/report.md) · [Goal 2 离线对照](momentum_watch_20261229/goal2/report.md) — 以 v2.2.0 为基线，分阶段规划观察栏、周度遗漏与行业分析、历史对照及有条件的正式策略调整。

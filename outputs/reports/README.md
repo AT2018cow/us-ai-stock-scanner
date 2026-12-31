@@ -19,7 +19,7 @@ reports/
 ## v2.4.0 阅读路径
 
 - **阅读日报 → Daily Snapshot**。查看强势股、正式每日名单和下行研究。Quick Jump 可定位正式名单中的股票。
-- **阅读周报 → Trend Review**。默认最近 5 个交易日，选择 20 sessions 切换窗口，关闭 JavaScript 仍可切换。变化统计来自每日名单。展开 Official weekly review 查看独立的正式周度名单。
+- **阅读周报 → Trend Review**。默认最近 5 个交易日，可切换至 20、60 或 120 个交易日查看趋势，关闭 JavaScript 仍可切换。变化统计来自每日名单。展开 Official weekly review 查看独立的正式周度名单。
 - **Full Report → Company Report**。点击正式名单内的股票查看支持理由和风险，展开 Scorecard, checks & original evidence 核对原始数据。
 
 页面是经校验的正式生产 SIP 快照的离线阅读副本。日报、周报和个股详报可单文件分享，日报和周报内嵌可展开的详报。若要使用历史首页和个人复核，请复制整个 `reports/` 目录。正式快照和来源信息在 [decisions/](../decisions/README.md)。
