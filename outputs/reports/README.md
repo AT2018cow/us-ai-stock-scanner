@@ -16,7 +16,7 @@ reports/
       short_candidates.csv       # 当期下行研究有归档 CSV 时
 ```
 
-## v2.4.0 阅读路径
+## v2.5.0 阅读路径
 
 - **阅读日报 → Daily Snapshot**。查看强势股、正式每日名单和下行研究。Quick Jump 可定位正式名单中的股票。
 - **阅读周报 → Trend Review**。默认最近 5 个交易日，可切换至 20、60 或 120 个交易日查看趋势，关闭 JavaScript 仍可切换。变化统计来自每日名单。60/120 日窗口在 Company Timeline 下展开 Fundamental Evolution，再选股票代码查看关键事件和评分变化。展开 Official weekly review 查看独立的正式周度名单。
