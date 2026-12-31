@@ -2,6 +2,18 @@
 
 用日报决定先研究谁，用详报核对证据，在「我的研究」记录判断与下次复核条件。需要继续跟踪盘中价格或开展可追溯的纸面比较时，再使用相应工具。
 
+## v2.4.0 阅读速查
+
+| | 每日点报告 Daily Snapshot | 区间线报告 Trend Review |
+|---|---|---|
+| 文件 | `daily.html` | `weekly.html` |
+| 阅读目的 | 查看当期质量、估值、价格结构和风险 | 查看持续强势、进出名单、行业及遗漏情况 |
+| 时间范围 | 单个收盘时点，保留 20D 等当期指标 | 截至该日最近 5 或 20 个交易日 |
+| 正式名单 | Action List 展示每日名单 | Weekly list 展示本期周度名单，变化统计使用每日名单 |
+| 更新频率 | 每次正式收盘报告导出时 | 与日报同步，无需单独设置周末任务 |
+
+**升级已有安装**。更新源码后，在项目根目录执行 `.venv/bin/python -m pip install -e .`。继续使用原生产配置和每日调度。旧 HTML 不会因升级自动改变。立即刷新最近一期用 `.venv/bin/python scripts/export_reading_reports.py`，要更新所有可用历史页面则追加 `--include-history`。两者都从已有决策归档生成，无需重新扫描或下载行情。
+
 ## 每天从同一个首页看报告
 
 在浏览器打开并收藏 `outputs/reports/index.html`。首页显示最近发布的美股交易日、上期以来的进出名单，以及专题筛选和下行研究状态。
@@ -56,7 +68,7 @@
 
 例如 19/20 表示 20 个计划交易日有 19 份可用归档。缺档、策略不一致或时钟异常的相邻日不计算迁移，无法核验发行人或数据时不推断退榜。即使日期齐全，个股身份仍可能无法核验。**Continuity · Unknown** 单列这些股票，避免把无法判断的持续性显示为无人持续入栏。
 
-旧报告仍能阅读，想为已存的正式 SIP 归档补出新栏目可执行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。日常扫描命令与时间不变。
+只导出最新一期也会读取窗口内的历史决策。保留旧 HTML 无法代替保留快照。换机前请查看[迁移指南](project_migration_and_data_inventory_20261204.md)。
 
 ### 正式榜、时段发现和历史回放怎么选
 
@@ -126,17 +138,17 @@
 
 排查 SEC 预热时，一起看回执的 `status`、`prewarm_status` 和 `prewarm_issues`。`published` 与 `incomplete` 同时出现，表示报告已发布，部分证券的最新财务证据尚未通过校验。若当期正式 SIP 报告已验证且预热仅有个股 XBRL 回退异常，回执显示 `prewarm_status=degraded`，任务退出 `0`，受影响的证券仍计入 `failed` 并可按代码和 CIK 查看。`prewarm_status=failed` 时检查实际抓取、写入、校验或映射故障，正式名单是否已更新仍看发布状态。缺少 `prewarm_issues` 的旧回执可能把证据不足也计入 `failed`，研判历史运行时应同时看 `incomplete` 和发布状态。
 
-## 读日报、周报和详报
+## 查阅原始 Markdown 和决策证据
 
 | 产物 | 内容及读法 |
 | --- | --- |
 | `action_list.md` / `weekly_review.md` | 先看行动判断和触发条件，再看清单位置、全池名次、**Ready age** 和复核门检。 `[NEW]`、`[LIST Nd]` 和 `GRACE 1/2` 描述日报榜龄和宽限。启用形态时显示突破、回踩和已知事件摘要，启用中线时增加 **20–60 session context**。提供自选 CSV 时，两份报告都可增加 **Followed Stocks**，包括榜外仍可匹配的股票。 |
-| `detailed/<SYMBOL>.md` | **Next Review Conditions** 列出条件、方向、观察值、阈值、余量、状态、时点和理由。余量使用原指标单位，百分比指标的余量以小数记录。按配置增加 **SIP Close Swing Review**、中线同行明细及 **Exact Filing Research**。 |
+| `detailed/<SYMBOL>.md` | 复核条件表（部分版本标题为 **Next Review Conditions**）列出条件、方向、观察值、阈值、余量、状态、时点和理由。余量使用原指标单位，百分比指标的余量以小数记录。按配置增加 **SIP Close Swing Review**、中线同行明细及 **Exact Filing Research**。 |
 | `decisions.jsonl` / `run_manifest.json` | 结构化决策保存 `review_conditions`、`ready_age` 和启用时的 `swing_review`、`medium_review`、`financial_review`。manifest 记录决策文件摘要、报告渲染修订和输入证据。自选跟踪可同时保存结果与前日依据。 |
 
 **Ready age** 从收盘确认日计第 1 个交易日。只有前一交易日能核验同一证券的非 Ready 状态时，才可追溯本轮首次 Ready 日。 `at least N trading session(s)` 是已观测天数的下界。 `unavailable for this session` 表示当日证据不足。经同日行情确认退出 Ready 时，才显示当日重置。
 
-例如 v2 的 B 级股票需要 Quality 至少 0.68、Quality 置信度至少 0.80，并已达到 `ENTRY_READY` 且 Entry 分数至少 0.80，才符合优先复核条件。要判断还差哪一步，展开详报的 **Next Review Conditions**，重点查看标为 `blocking` 的条目。完整决策规则见 [README 的策略与报告说明](../README.md)。
+例如 v2 的 B 级股票需要 Quality 至少 0.68、Quality 置信度至少 0.80，并已达到 `ENTRY_READY` 且 Entry 分数至少 0.80，才符合优先复核条件。要判断还差哪一步，在正式名单展开该股的 **Full Report**，先读 **Price & entry** 和 **Next review**，再展开 **Scorecard, checks & original evidence**，在复核条件表的 **Result** 列找 `BLOCK (blocking)`。旧快照可能没有完整条件表。完整决策规则见 [README 的策略与报告说明](../README.md)。
 
 行动变化只在能核验同一发行人时显示。CIK 缺失、代码换发行人或离线阅读页缺少可比上期时，先读当期行动和证据。报告版式以各期 `run_manifest.json` 的 `report_renderer_revision` 为准。重新导出阅读页会保留旧快照及其原始报告。
 

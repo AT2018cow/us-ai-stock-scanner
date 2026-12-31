@@ -2,7 +2,7 @@
 
 基于 Alpaca 行情/交易元数据与 SEC EDGAR 基本面数据，构建低频、可解释的美国上市公司人工选股研究工具。
 
-**正式 SIP 阅读报告**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20 日，展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
+**[v2.4.0 正式 SIP 阅读报告](docs/releases/v2.4.0.md)**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20 日，展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
 
 **日常使用从报告首页开始。** 打开 `outputs/reports/index.html` 查看最近发布的正式收盘日期、上期以来的变化、专题及下行研究状态。选“跟踪与个人复核”延续已有判断，或选“发现新机会”查看同等名额下的新晋公司。输入任意股票代码可查询榜外原因和当期证据。[使用手册](docs/swing_trading_user_guide.md) · [阅读目录说明](outputs/reports/README.md)
 
@@ -346,7 +346,7 @@ MVP v2 围绕 **“Company Quality v2 × Entry Quality v2 → Action & Priority 
 - **池归属显示**：`- **Company**: ...` 行在有来源元数据时追加 `· **Pool**: \`ai_core\` (XLK, IGV)`。
 - **`ENTRY_READY` 的过热备注**：买点门检查全部通过但存在中期过热时，`Entry Gate Check` 行显示为 `All 7 readiness gates passed (Warning: Extended SMA200 1.47x · 60d Ret +51.4%)`，各门限本身保持 `PASS` 不翻转。
 - **Growth Compounder Leaders — Bull Offense Track（牛市进攻龙头栏）**：`action_list_v2.md` / `weekly_review_v2.md` 在 `Secondary Radar` 之前新增专区，列出 Top-15 防守短名单之外的真成长现金牛（Quality A/B 且 score ≥ 0.68、无 `nonoperating_gain_inflation`、`revenue_yoy ≥ 15%`、`ocf_to_net_income ≥ 0.80`、`entry.state ∈ {ENTRY_READY, WATCH_PULLBACK}` 且 `1.00 ≤ price_to_sma200 ≤ 1.60`、`relative_strength_60d_qqq ≥ 0`），至多 10 只，按 `quality.score + 0.5·clip(rev_yoy,0,1) + 0.5·clip(rs60,0,1) − 0.06·财报窗口` 排序；每行附 `[Full Report →]` 链接（详报文件随栏位自动生成），无合格标的时打印占位说明。该栏为纯呈现层增量，不改变任何生产排序与 Action State。
-- **阅读顺序**：新版Markdown 日报和周报先显示主名单及状态变化。进攻龙头、Secondary Radar、专题筛选和下行研究在 `Additional Research` 下按需展开。已有快照按生成时的渲染版本读取。
+- **阅读顺序**：新版 Markdown 日报和周报先显示主名单及状态变化。进攻龙头、Secondary Radar、专题筛选和下行研究在 `Additional Research` 下按需展开。已有快照按生成时的渲染版本读取。
 
 #### （6）Short Research v1（生产做空研究）
 
@@ -874,7 +874,16 @@ python run_scan.py --help
 python scripts/export_reading_reports.py --include-history
 ```
 
-导出只读取本地快照，无需行情或 SEC 凭证。省略 `--include-history` 仅重新导出最新一期。若阅读页生成失败，批处理以 `reading_report_export_failed` 报错，首页保留上次成功发布的日期。可用该导出命令修复阅读页。个人结论、来源、等待条件和阅读预算保存在浏览器中，“我的研究”可单独备份或恢复。兼容旧版本的原始日报、周报和详报仍可从首页进入。[复核方法和证据](docs/review_workflow_acceptance_20261202.md)
+升级到 v2.4.0 后，旧 HTML 保留原布局，直到下一次导出该期报告。导出仅使用本地正式 SIP 快照，无需行情或 SEC 凭证。省略 `--include-history` 仅更新最新一期阅读页面，仍会读取此前的快照来形成 5 日与 20 日窗口。历史不足会显示实际覆盖。无需新增周末任务。
+
+| 想了解什么 | 在首页选择 | 文件与操作 |
+|---|---|---|
+| 今天先研究谁 | 阅读日报 | `daily.html` → Momentum Watch、Action List、Downside Research |
+| 最近哪些名单发生变化 | 阅读周报 | `weekly.html` → 5 sessions 或 20 sessions，按每日名单比较 |
+| 正式周度名单 | 阅读周报 | Weekly list → Official weekly review，切换窗口不改变名单 |
+| 复核一家公司 | 正式名单中的股票 | Full Report 或 `detailed/<SYMBOL>.html` → Scorecard, checks & original evidence |
+
+英文 HTML 是阅读副本。原始 Markdown 和决策记录仍保留在 `outputs/decisions/`。查看榜龄、Ready 天数等历史信息时可查阅原始归档。若阅读页生成失败，批处理以 `reading_report_export_failed` 报错，首页保留上次成功发布的日期。可用该导出命令修复阅读页。个人结论、来源、等待条件和阅读预算保存在浏览器中，“我的研究”可单独备份或恢复。首页的历史报告链接打开已导出的 HTML 阅读副本。[复核方法和证据](docs/review_workflow_acceptance_20261202.md)
 
 报告类产物按"是否入 Git + 是否被冻结文档引用"分层，整理时对号入座：
 

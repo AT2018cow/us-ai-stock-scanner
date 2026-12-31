@@ -16,10 +16,16 @@ reports/
       short_candidates.csv       # 当期下行研究有归档 CSV 时
 ```
 
+## v2.4.0 阅读路径
+
+- **阅读日报 → Daily Snapshot**。查看强势股、正式每日名单和下行研究。Quick Jump 可定位正式名单中的股票。
+- **阅读周报 → Trend Review**。默认最近 5 个交易日，选择 20 sessions 切换窗口，关闭 JavaScript 仍可切换。变化统计来自每日名单。展开 Official weekly review 查看独立的正式周度名单。
+- **Full Report → Company Report**。点击正式名单内的股票查看支持理由和风险，展开 Scorecard, checks & original evidence 核对原始数据。
+
 页面是经校验的正式生产 SIP 快照的离线阅读副本。日报、周报和个股详报可单文件分享，日报和周报内嵌可展开的详报。若要使用历史首页和个人复核，请复制整个 `reports/` 目录。正式快照和来源信息在 [decisions/](../decisions/README.md)。
 
-选择“跟踪日报”可看当期正式名单。“发现新机会”最多用三个稳定留存股的阅读位展示刚升级的股票，展开“正式跟踪日报全名单”可回看原名单。“全部变化”汇集两期之间可核验的变化。搜索能查询当期榜外公司。
+选择“跟踪与个人复核”可看当期正式名单。“发现新机会”最多用三个稳定留存股的阅读位展示刚升级的股票，展开“正式跟踪日报全名单”可回看原名单。“全部变化”汇集两期之间可核验的变化。搜索能查询当期榜外公司。
 
 “我的研究”按交易日、证券 CIK 和已读快照摘要核对自选股提醒。股票消失或同一代码换了发行人时，从原 CIK 的条目选“停止跟踪，保留记录”。笔记存于当前浏览器，移动目录或更换设备前可单独导出 JSON。浏览器限制保存时，页面会提示在关闭前备份。[个人复核操作](../../docs/swing_trading_user_guide.md#保存个人判断与复核提醒)
 
-正式生产批处理成功时自动更新最新一期。首次需要补齐已有历史阅读页时，在项目根目录运行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。省略 `--include-history` 可重新导出最新一期。有损坏的历史归档时，导出会记录警告并继续处理有效的当期报告。缺少可比上期时，首页会显示变化待核验。[发布排查与安装](../../docs/swing_trading_user_guide.md)
+正式生产批处理成功时自动更新最新一期。首次需要补齐已有历史阅读页时，在项目根目录运行 `.venv/bin/python scripts/export_reading_reports.py --include-history`。省略 `--include-history` 仅重新导出最新一期，仍会读取最多 20 个交易日的决策归档。报告缺少历史时显示实际覆盖，无法确认的连续性标为 Unknown。有损坏的历史归档时，导出会记录警告并继续处理有效的当期报告。缺少可比上期时，首页会显示变化待核验。[发布排查与安装](../../docs/swing_trading_user_guide.md)
