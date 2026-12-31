@@ -6,6 +6,7 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [Daily Snapshot 与 Trend Review 改版计划](agent_specs/snapshot_and_trend_reports_20261231.md) — 英文点报告、区间报告及分阶段验收。
 - [强势股发现与选股覆盖提升 · 三个 Goal 实施计划](agent_specs/momentum_watch_goals_20261229.md) · [Goal 1 研究与验收](momentum_watch_20261229/report.md) · [Goal 2 离线对照](momentum_watch_20261229/goal2/report.md) — 以 v2.2.0 为基线，分阶段规划观察栏、周度遗漏与行业分析、历史对照及有条件的正式策略调整。
 - [美股四时段选股能力补齐 Goal 与历史验收方案](agent_specs/us_equities_23h_historical_gap_closure_20261208.md) · [实施与历史验收记录](agent_specs/us_equities_23h_historical_gap_acceptance_20261208.md) — 涵盖开场跳空、分时段门槛、行业与走势、覆盖和池外 Top-15 净贡献。
 - [美股 23 小时选股、报告与回测实施方案](agent_specs/us_equities_23h_implementation_and_validation_20261207.md) · [研究版交接](agent_specs/us_equities_23h_handoff_20261207.md) · [运行与恢复手册](us_equities_23h_operations.md) · [实施进度与复现证据](agent_specs/us_equities_23h_progress_20261207.md)。涵盖四个交易时段的全市场新股发现、时点 Top-15、下行研究、报告及按行情源区分的历史验证。

@@ -24,6 +24,7 @@ from ..decision.model import ActionState, stock_decisions_from_jsonl
 from ..decision.research_workflow import ResearchArchive, build_research_day, prior_session
 from .publication import read_latest_publication, validate_publication_reports
 from .review_brief import judgment
+from . import daily_snapshot
 from ..decision.momentum_watch import screen
 from ..decision.research_workflow import comparable_archives
 from .momentum_watch import displayed_symbols, render_audit, render_watch
@@ -97,7 +98,7 @@ _JUMPS = """
         for (let fold = target.closest('details'); fold; fold = fold.parentElement.closest('details')) {
             fold.open = true;
         }
-        if (target.id.startsWith('card-')) {
+        if (target.tagName === 'A' && target.id.startsWith('card-')) {
             const card = (target.closest('p') || target).nextElementSibling;
             if (card?.tagName === 'DETAILS') card.open = true;
         }
@@ -109,18 +110,25 @@ _JUMPS = """
 """
 
 
-def _page(title: str, body: str, *, report_context: str = "") -> str:
+def _page(title: str, body: str, *, report_context: str = "", english: bool = False) -> str:
     if report_context:
+        jumps = _JUMPS
+        if english:
+            # The compact overflow uses the same expandable rows as the first 15.
+            jumps = jumps.replace("tr[data-shape]", "[data-shape]").replace("' 只'", "' matches'")
+        region = "Report content" if english else "报告正文"
         body_class = ' class="portable-report"'
-        content = ('<main id="report-scroll" class="report-scroll" tabindex="0" aria-label="报告正文">'
+        content = (f'<main id="report-scroll" class="report-scroll" tabindex="0" aria-label="{region}">'
                    f'<div class="report-content"><nav><span>{escape(report_context)}</span></nav>{body}</div></main>'
-                   f'<script>{_JUMPS}</script>')
+                   f'<script>{jumps}</script>')
     else:
         body_class = ""
         content = f"<main>{body}</main>"
+    lang = "en" if english else "zh-CN"
+    style = _STYLE + (daily_snapshot.STYLE if english else "")
     return f"""<!doctype html>
-<html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(title)}</title><style>{_STYLE}</style></head><body{body_class}>{content}</body></html>
+<html lang="{lang}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)}</title><style>{style}</style></head><body{body_class}>{content}</body></html>
 """
 
 
@@ -137,7 +145,7 @@ def _remove_link(link: Tag) -> None:
 
 
 def _body(markdown: str, *, id_prefix: str = "", load_detail: Callable[[str], str | None] | None = None,
-          short_csv: str | None = None) -> BeautifulSoup:
+          short_csv: str | None = None, company_view: Callable | None = None) -> BeautifulSoup:
     # Keep only allowed markup and attributes from the archived Markdown.
     # Navigation controls and expandable attachments are generated here.
     document = BeautifulSoup(_MARKDOWN.render(markdown), "html.parser")
@@ -196,6 +204,8 @@ def _body(markdown: str, *, id_prefix: str = "", load_detail: Callable[[str], st
             summary = document.new_tag("summary", string=f"Full Report · {Path(relative).stem}")
             disclosure.append(summary)
             detail = _body(source, id_prefix=f"full-{detail_count}-")
+            if company_view:
+                detail = BeautifulSoup(company_view(Path(relative).stem, detail), "html.parser")
             disclosure.extend(list(detail.contents))
             if paragraph := link.find_parent("p"):
                 paragraph.insert_after(disclosure)
@@ -256,43 +266,50 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
     stage = history / day
     (stage / "detailed").mkdir(parents=True)
 
-    def save(path: Path, title: str, body: BeautifulSoup) -> None:
-        page = _page(f"{day} · {title}", str(body), report_context=f"正式 SIP · {day} · {title}")
+    def save(path: Path, title: str, body: BeautifulSoup | str, *, english=False) -> None:
+        context = f"SIP Close · {day}" if english else f"正式 SIP · {day} · {title}"
+        page = _page(f"{day} · {title}", str(body), report_context=context, english=english)
         path.write_text(page, encoding="utf-8")
 
     csv_text = short_csv.decode("utf-8") if short_csv is not None else None
+
+    def company_view(symbol, archive):
+        return daily_snapshot.company(by_symbol[symbol], archive)
+
+    original = _body(daily, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
+    save(stage / "daily.html", "Daily Snapshot",
+         daily_snapshot.snapshot(current, screens[0], original, research["records"]), english=True)
+
     watch = render_watch(screens)
-    for filename, title, source in (("daily.html", "日报", daily), ("weekly.html", "周报", weekly)):
-        body = _body(source, load_detail=load_detail, short_csv=csv_text)
-        # Keep the header and its navigation above the watch, without separating
-        # an Action List heading from the preceding scroll target.
-        header = body.select_one("h1 + ul")
-        links = header.select("li > button[data-jump]:first-of-type") if header else []
-        watch_link = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
-        if header:
-            header.insert_after(BeautifulSoup(watch, "html.parser"))
-        else:
-            body.insert(0, BeautifulSoup(watch, "html.parser"))
-        # Both the section index and Quick Jump follow the reading order.
-        for first in links:
-            first.insert_before(BeautifulSoup(watch_link, "html.parser"), " · ")
-        if not links:
-            body.insert(0, BeautifulSoup(watch_link, "html.parser"))
-        if filename == "weekly.html":
-            audit_link = BeautifulSoup(
-                '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>', "html.parser")
-            if links:
-                links[-1].parent.append(" · ")
-                links[-1].parent.append(audit_link)
-            else:
-                body.insert(1, audit_link)
-            body.append(BeautifulSoup(render_audit(screens), "html.parser"))
-        save(stage / filename, title, body)
+    body = _body(weekly, load_detail=load_detail, short_csv=csv_text)
+    # Keep the header and its navigation above the watch, without separating
+    # an Action List heading from the preceding scroll target.
+    header = body.select_one("h1 + ul")
+    links = header.select("li > button[data-jump]:first-of-type") if header else []
+    watch_link = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
+    if header:
+        header.insert_after(BeautifulSoup(watch, "html.parser"))
+    else:
+        body.insert(0, BeautifulSoup(watch, "html.parser"))
+    # Both the section index and Quick Jump follow the reading order.
+    for first in links:
+        first.insert_before(BeautifulSoup(watch_link, "html.parser"), " · ")
+    if not links:
+        body.insert(0, BeautifulSoup(watch_link, "html.parser"))
+    audit_link = BeautifulSoup(
+        '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>', "html.parser")
+    if links:
+        links[-1].parent.append(" · ")
+        links[-1].parent.append(audit_link)
+    else:
+        body.insert(1, audit_link)
+    body.append(BeautifulSoup(render_audit(screens), "html.parser"))
+    save(stage / "weekly.html", "周报", body)
     if short_csv is not None:
         (stage / "short_candidates.csv").write_bytes(short_csv)
     for relative, source in sorted(detail_sources.items()):
         path = Path(relative)
-        save(stage / path.with_suffix(".html"), path.stem, _body(source))
+        save(stage / path.with_suffix(".html"), path.stem, company_view(path.stem, _body(source)), english=True)
 
     research["detailSymbols"] = sorted(Path(p).stem for p in detail_sources)
     payload = json.dumps(research, ensure_ascii=True, allow_nan=False, separators=(",", ":")).replace("<", "\\u003c")

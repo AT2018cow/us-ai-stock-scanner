@@ -129,3 +129,52 @@ class MomentumTests(unittest.TestCase):
         self.assertEqual(industries([now]+[quiet]*4+[old])[0][0][-2:], (0,5))
         self.assertEqual(industries([quiet]*4+[old,quiet])[0][0][-2:], (1,5))
         self.assertEqual(industries([now]+[quiet]*4+[screen(DAY,others,[])])[0][0][-2:], (0,4))
+
+
+class SnapshotReadingTests(unittest.TestCase):
+    def test_snapshot_order_filters_and_missing_data(self):
+        from ai_value_scanner.reporting.daily_snapshot import momentum
+
+        names = tuple(mover(s) for s in "PONMLKJIHGFEDCBA")
+        day = screen(DAY, names, [])
+        html = momentum(day, {d.symbol: d for d in names})
+        doc = BeautifulSoup(html, "html.parser")
+        self.assertEqual([t.text for t in doc.select(".listing summary b")], day.watch)
+        self.assertEqual(len(doc.select("#watch-rest .listing")), 1)
+        self.assertIn("Not an entry signal", doc.text)
+        self.assertIn("Close N/A", doc.text)
+        self.assertIn("SMA50 Band", doc.text)
+        self.assertNotRegex(doc.text, r"[一-龥]|WATCH_PULLBACK|LIST |Ready age")
+        self.assertIn("No matches", momentum(screen(DAY, (), []), {}))
+
+    def test_company_hides_prior_state_and_keeps_evidence(self):
+        from ai_value_scanner.reporting.daily_snapshot import company
+
+        archive = BeautifulSoup("<ul><li>Ready age · 5</li><li>Previous action: AVOID</li>"
+                                "<li>State change: before</li><li>As of today</li></ul>", "html.parser")
+        report = company(mover("AAA"), archive)
+        self.assertNotRegex(report, "Ready age|Previous action|State change")
+        self.assertIn("As of today", report)
+        self.assertIn("Company Report", report)
+
+    def test_legacy_defensive_and_verified_retention_only(self):
+        from ai_value_scanner.reporting.daily_snapshot import snapshot
+        from ai_value_scanner.decision.research_workflow import build_research_day
+        from test_research_workflow import archive
+
+        d = mover("A", regime="down", benchmark_trend_ok=False)
+        d = replace(d, entry=replace(d.entry, gate_results=tuple(
+            replace(g, components=()) for g in d.entry.gate_results)))
+        current = archive(DAY, [d], ["A"])
+        records = build_research_day(current, None)["records"]
+        view = screen(DAY, (d,), ["A"])
+
+        def render():
+            return snapshot(current, view, BeautifulSoup("", "html.parser"), records).text
+
+        current.manifest["in_list_streaks"] = {"A": 3}
+        self.assertIn("Defensive market", render())
+        self.assertNotIn("Grace retention", render())
+        current.manifest.pop("in_list_streaks")
+        records[0]["reason"] = "grace"
+        self.assertIn("Grace retention", render())
