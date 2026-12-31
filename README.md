@@ -2,7 +2,7 @@
 
 基于 Alpaca 行情/交易元数据与 SEC EDGAR 基本面数据，构建低频、可解释的美国上市公司人工选股研究工具。
 
-**[v2.4.0 正式 SIP 阅读报告](docs/releases/v2.4.0.md)**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20、60 或 120 日。长窗口汇总持续强势、行业变化和覆盖遗漏。展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
+**[v2.4.0 正式 SIP 阅读报告](docs/releases/v2.4.0.md)**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20、60 或 120 日。长窗口汇总持续强势、行业变化和覆盖遗漏，并可展开 Company Timeline 核对个股评分和关键事件。展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
 
 **日常使用从报告首页开始。** 打开 `outputs/reports/index.html` 查看最近发布的正式收盘日期、上期以来的变化、专题及下行研究状态。选“跟踪与个人复核”延续已有判断，或选“发现新机会”查看同等名额下的新晋公司。输入任意股票代码可查询榜外原因和当期证据。[使用手册](docs/swing_trading_user_guide.md) · [阅读目录说明](outputs/reports/README.md)
 

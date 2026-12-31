@@ -182,3 +182,78 @@ class TrendTests(unittest.TestCase):
         rows["6"] = replace(rows["AAA"], symbol="6", cik="6")
         self.assertIn("0/5", rotation([day, None]))
         self.assertIn("AAA", day.view.rows)
+
+    def test_company_timeline_coalesces_events_and_checks_cash_basis(self):
+        from ai_value_scanner.reporting.company_timeline import comparison, list_events, timeline
+        dates, days = period(NEXT, sample)
+        now, prior, first = sample(NEXT, formal=True), days[1], days[2]
+        run = [now, prior, first]
+        for i, day in enumerate(run):
+            day.observations["AAA"] = replace(
+                day.observations["AAA"], accession="new" if not i else "original", filed=dates[2],
+                growth=.20 - .05*i, basis="positive_base", grade="A" if not i else "B",
+                valuation=None if i==2 else .55)
+        events = list_events(transitions(run))
+        html = timeline("AAA", "0000000001", run, events, False)
+        self.assertEqual(html.count("New filing observed"), 1)
+        self.assertIn("filed " + dates[2], html)
+        self.assertIn("Grade B → A", html)
+        self.assertIn("Watch → Daily", html)
+        self.assertNotIn(dates[1], html)
+        self.assertEqual(html.count("<tbody><tr>"), 1)
+        self.assertEqual(html.count("</td></tr>"), 2)
+        measures = comparison("AAA", run)
+        self.assertIn("+10.0 pp", measures)
+        self.assertIn("Valuation</td><td>N/A</td><td>0.55</td><td>—", measures)
+        for cash, basis in ((None, "positive_base"), (.3, "both_negative"), (.3, None)):
+            now.observations["AAA"] = replace(now.observations["AAA"], growth=cash, basis=basis)
+            self.assertNotIn("OCF YoY", comparison("AAA", run))
+
+    def test_future_filing_and_unverified_prices(self):
+        from ai_value_scanner.reporting.company_timeline import observe
+        from ai_value_scanner.reporting.trend_review import long_summary
+        old = sample(prior_session(NEXT))
+        d = old.archive.decisions[0]
+        p = dict(d.provenance, fundamental_latest_periodic_accession="future",
+                 fundamental_latest_periodic_filing_date=NEXT, official_sip_close=100)
+        self.assertIsNone(observe(replace(d, provenance=p), True).accession)
+        p["fundamental_latest_periodic_filing_date"] = old.date
+        self.assertEqual(observe(replace(d, provenance=p), True).accession, "future")
+        new = sample(NEXT)
+        old.view.closes["AAA"], new.view.closes["AAA"] = 100, 55
+        # A two-for-one split would mean +10%, but archived raw closes alone cannot establish it.
+        self.assertAlmostEqual(55 / (100 / 2) - 1, .10)
+        html = long_summary([new, old])
+        self.assertIn("Period return unavailable", html)
+        self.assertNotIn("-45.0%", html)
+        self.assertIn("Trailing 60D", html)
+
+    def test_timeline_splits_issuer_or_archive_break(self):
+        from ai_value_scanner.reporting.trend_review import long_summary
+        now = sample(NEXT, formal=True)
+        for days in ([now, sample(prior_session(NEXT), cik=2)],
+                     [now, None, sample(prior_session(prior_session(NEXT)))]):
+            html = long_summary(days).split("<h3>Company Timeline</h3>")[1]
+            self.assertIn("Evidence break", html)
+            self.assertNotIn("Watch → Daily", html)
+            self.assertEqual(html.count("Key events"), 2)
+
+    def test_downside_gap_restates_membership_without_inventing_moves(self):
+        from ai_value_scanner.reporting.trend_review import long_summary
+        middle = prior_session(NEXT)
+        member = {"AAA": "0000000001"}
+        for start, gap, end, status in (
+            ({}, None, member, "Selected"),
+            (member, None, {}, "Not selected"),
+            (member, {"AAA": "0000000002"}, member, "Selected"),
+        ):
+            with self.subTest(gap=gap, status=status):
+                days = [sample(date, hot=False) for date in (NEXT, middle, prior_session(middle))]
+                for day, screen_status in zip(days, (end, gap, start)):
+                    day.downside = screen_status
+                html = long_summary(days).split("<h3>Company Timeline</h3>")[1]
+                self.assertIn(f"{middle}</td><td>Downside N/A", html)
+                self.assertIn(f"{NEXT}</td><td>Downside restored · {status}", html)
+                self.assertNotIn("Entered", html)
+                self.assertNotIn("Exited", html)
+                self.assertFalse(transitions(days)["Downside"])

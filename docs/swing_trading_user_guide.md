@@ -66,6 +66,16 @@
 - **Coverage Audit** 每行是一段连续记录。Ref 统计全池有效 20 日涨幅前一成中的 A/B 入围天数。Off Daily 为其中未进正式每日名单的天数。Missed 进一步排除原日报补充栏目或完整 Watch 覆盖的日期。Priority 为入围且榜外优先复核的天数。Top blocker 给出未入榜日最常见的阻断项及出现天数。展开 Reference dates 核对日期。遗漏次数不代表损失的收益。
 - 前两张个股排名表默认各显示十行，展开 More results 查看其余记录。底部可查相邻可比日的正式名单、观察与下行事件，以及未能确认的变化。正式周度名单始终可由 Weekly list 打开。
 
+#### Company Timeline · 查看一家公司的变化
+
+在 60 或 120 日窗口找到 **Company Timeline**，展开 **Fundamental Evolution**，再按代码查找股票。区间内出现过的强势观察、正式每日名单和下行研究成员都可查看，包括已退出的股票。
+
+1. **先看日期与 CIK**。每段从最早可核验日读到最后可核验日。Evidence break 表示归档、决策或发行人身份出现断点。分段前后不计算升降，只有一天的段只显示当日值。
+2. **比较分数**。Quality、Valuation 和 Profitability & cash 的 Change 是归档评分之差。N/A 代表当日缺值。只有两端经营现金流同比都有记录且计算口径一致时，才显示 OCF YoY 及百分点变化。估值分变化可能来自价格波动。
+3. **展开后看 Key events**。起始行记录当时所在的名单，此后仅显示关键变化。同一交易日的名单进出、跨栏、评级、Entry、Action 和财报更新合并为一行。New filing observed 所在行显示系统观察到变化的日期，filed 后为实际披露日期。相同申报编号下的修订不会记成另一份财报。
+   下行筛选缺失或发行人身份不符时，Downside N/A 标出证据中断。Downside restored 显示恢复核验当天的状态（Selected 或 Not selected），不推断缺档期间的入榜或退榜。
+4. **区分涨幅口径**。Trailing 20D 和 Trailing 60D 是各端点往前看的滚动涨幅。当前快照缺少可核验的跨期拆股记录，所以显示 Period return unavailable，不用原始收盘价估算区间收益。
+
 #### 5 / 20 日 · 逐日查看变化
 
 - **Watch now** 是当前完整观察池数量。**Watch entries** 是相邻可比日的入栏次数，**Daily changes** 是每日正式名单的进出次数之和。反复进出会多次计数。展开 **Session breakdown** 查看每日规模、市场环境和下行研究覆盖。

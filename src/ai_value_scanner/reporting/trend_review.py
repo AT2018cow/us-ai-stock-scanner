@@ -4,10 +4,10 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from itertools import groupby
 
-from ..fundamentals.accounting import finite_number
 from ..decision.momentum_watch import Screen, industries, persistent, screen
 from ..decision.research_workflow import ResearchArchive, comparable_archives, prior_session
 from ..decision.review import issuer_cik
+from .company_timeline import Observation, companies, observe
 from .daily_snapshot import evidence, jump, label, market_label, score
 from .momentum_watch import WATCH_CARD_COUNT, displayed_symbols, table
 from .short_research import load_short_snapshot
@@ -23,19 +23,13 @@ class Session:
     actions: dict[str, str]
     downside: dict[str, str | None] | None
     market: str = "Unknown"
-    observations: dict[str, tuple[str, float | None, float | None]] = field(init=False, default_factory=dict)
+    observations: dict[str, Observation] = field(init=False, default_factory=dict)
 
     def __post_init__(self):
         # Capture individual observations before dropping the heavy decision objects.
         # A change in grade does not invalidate an otherwise verified price.
         for d in self.archive.decisions:
-            gate = next((g for g in d.entry.gate_results if g.gate_key == "ret20_band"), None)
-            ret = None
-            if gate and d.symbol in self.view.identities:
-                ret = finite_number(gate.raw_observed if gate.raw_observed is not None else gate.observed)
-            self.observations[d.symbol] = (
-                d.quality.grade.value, finite_number(d.quality.component_scores.get("valuation_context")), ret
-            )
+            self.observations[d.symbol] = observe(d, d.symbol in self.view.identities)
 
     @property
     def date(self):
@@ -160,7 +154,7 @@ def history(days, dates):
                 rows.append((date, "Unknown", "—", "—", "—", "—"))
                 continue
             view = day.view
-            grade, valuation, ret = day.observations.get(symbol, ("—", None, None))
+            obs = day.observations[symbol]
             roles = []
             if symbol in view.watch:
                 roles.append("Watch")
@@ -171,7 +165,7 @@ def history(days, dates):
             elif day.downside.get(symbol) == cik:
                 roles.append("Downside")
             rows.append((date, cik, ", ".join(roles) or "—", label(day.actions[symbol]),
-                         f"{grade} / {score(valuation)}", f"{ret:+.1%}" if ret is not None else "—"))
+                         f"{obs.grade} / {score(obs.valuation)}", f"{obs.r20:+.1%}" if obs.r20 is not None else "—"))
         parts.append(fold(symbol, ["Session", "CIK", "Lists", "Action", "Grade / Val", "20D"], rows))
     return ('<details><summary>Stock histories · daily observations</summary>'
             '<p>Read by CIK. Dashes indicate no recorded value or membership. '
@@ -319,7 +313,7 @@ def ranked_table(headers, rows):
     return table(headers, rows[:10]) + fold("More results", headers, rows[10:])
 
 
-def long_summary(days):
+def long_summary(days, changes=None):
     n = len(days)
     links = [False] + [bool(a and b and comparable_archives(a.archive, b.archive))
                        for a, b in zip(days, days[1:])]
@@ -371,6 +365,8 @@ def long_summary(days):
                      [row for _, row in sorted(audit_rows, key=lambda item: item[0])]),
         fold("Reference dates", ["Stock", "CIK", "Segment", "Ref", "Off Daily", "Missed"], dates),
         fold("Unknown watch or reference observations", ["Session", "Stock", "Reason"], unknown),
+        companies(days, changes if changes is not None else transitions(days),
+                  lambda symbol: segments(days, symbol, links)),
     ])
 
 
@@ -411,7 +407,7 @@ def window(dates, days):
             f'<p class="note">{key} · No verified events</p>')
 
     if n > 20:
-        parts.extend([long_summary(days), "<h3>Daily Action List &amp; Downside Research</h3>",
+        parts.extend([long_summary(days, changes), "<h3>Daily Action List &amp; Downside Research</h3>",
                       "<p>Verified adjacent sessions only. Roles can overlap. Downside requires two "
                       "completed screens. N/A indicates no completed screen.</p>",
                       fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals),
@@ -498,6 +494,12 @@ text-align:center;font-size:.78rem}
 .period th:first-child,.period td:first-child{text-align:left}
 .period table tbody tr:hover{background:var(--panel)}
 .period summary,#weekly>summary{font-weight:600}
+.period .company-history table:last-child :is(th,td){text-align:left}
+@media(max-width:520px){
+.period .company-history table{display:table;table-layout:fixed;width:100%;font-size:.78rem}
+.period .company-history table :is(th,td){white-space:normal;padding:.35rem .15rem;overflow-wrap:anywhere}
+.period .company-history th:first-child{width:31%}
+}
 """
 
 STYLE += "".join(f"#period-{n}:checked ~ .period:not(.range-{n}){{display:none}}" for n in WINDOWS)
