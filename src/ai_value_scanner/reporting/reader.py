@@ -24,10 +24,7 @@ from ..decision.model import ActionState, stock_decisions_from_jsonl
 from ..decision.research_workflow import ResearchArchive, build_research_day, prior_session
 from .publication import read_latest_publication, validate_publication_reports
 from .review_brief import judgment
-from . import daily_snapshot
-from ..decision.momentum_watch import screen
-from ..decision.research_workflow import comparable_archives
-from .momentum_watch import displayed_symbols, render_audit, render_watch
+from . import daily_snapshot, trend_review
 
 
 _TAGS = set("p h1 h2 h3 h4 h5 h6 ul ol li table thead tbody tr th td b strong em code pre "
@@ -110,7 +107,7 @@ _JUMPS = """
 """
 
 
-def _page(title: str, body: str, *, report_context: str = "", english: bool = False) -> str:
+def _page(title: str, body: str, *, report_context: str = "", english: bool = False, extra_style: str = "") -> str:
     if report_context:
         jumps = _JUMPS
         if english:
@@ -125,7 +122,7 @@ def _page(title: str, body: str, *, report_context: str = "", english: bool = Fa
         body_class = ""
         content = f"<main>{body}</main>"
     lang = "en" if english else "zh-CN"
-    style = _STYLE + (daily_snapshot.STYLE if english else "")
+    style = _STYLE + (daily_snapshot.STYLE if english else "") + extra_style
     return f"""<!doctype html>
 <html lang="{lang}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{escape(title)}</title><style>{style}</style></head><body{body_class}>{content}</body></html>
@@ -237,7 +234,7 @@ def render_portable_report(
 
 
 def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArchive | None,
-                history: Path, penalties: tuple[float, ...], screens) -> dict:
+                history: Path, penalties: tuple[float, ...], dates, sessions) -> dict:
     day = snapshot.parent.name
     manifest = current.manifest
     daily = (snapshot / "action_list.md").read_text(encoding="utf-8")
@@ -266,9 +263,9 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
     stage = history / day
     (stage / "detailed").mkdir(parents=True)
 
-    def save(path: Path, title: str, body: BeautifulSoup | str, *, english=False) -> None:
+    def save(path: Path, title: str, body: BeautifulSoup | str, *, english=False, extra_style="") -> None:
         context = f"SIP Close · {day}" if english else f"正式 SIP · {day} · {title}"
-        page = _page(f"{day} · {title}", str(body), report_context=context, english=english)
+        page = _page(f"{day} · {title}", str(body), report_context=context, english=english, extra_style=extra_style)
         path.write_text(page, encoding="utf-8")
 
     csv_text = short_csv.decode("utf-8") if short_csv is not None else None
@@ -278,33 +275,11 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
 
     original = _body(daily, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
     save(stage / "daily.html", "Daily Snapshot",
-         daily_snapshot.snapshot(current, screens[0], original, research["records"]), english=True)
+         daily_snapshot.snapshot(current, sessions[0].view, original, research["records"]), english=True)
 
-    watch = render_watch(screens)
-    body = _body(weekly, load_detail=load_detail, short_csv=csv_text)
-    # Keep the header and its navigation above the watch, without separating
-    # an Action List heading from the preceding scroll target.
-    header = body.select_one("h1 + ul")
-    links = header.select("li > button[data-jump]:first-of-type") if header else []
-    watch_link = '<button type="button" hidden data-jump="momentum-watch">强势股观察</button>'
-    if header:
-        header.insert_after(BeautifulSoup(watch, "html.parser"))
-    else:
-        body.insert(0, BeautifulSoup(watch, "html.parser"))
-    # Both the section index and Quick Jump follow the reading order.
-    for first in links:
-        first.insert_before(BeautifulSoup(watch_link, "html.parser"), " · ")
-    if not links:
-        body.insert(0, BeautifulSoup(watch_link, "html.parser"))
-    audit_link = BeautifulSoup(
-        '<button type="button" hidden data-jump="watch-audit">遗漏审计与行业</button>', "html.parser")
-    if links:
-        links[-1].parent.append(" · ")
-        links[-1].parent.append(audit_link)
-    else:
-        body.insert(1, audit_link)
-    body.append(BeautifulSoup(render_audit(screens), "html.parser"))
-    save(stage / "weekly.html", "周报", body)
+    original = _body(weekly, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
+    save(stage / "weekly.html", "Trend Review", trend_review.render(current, dates, sessions, original),
+         english=True, extra_style=trend_review.STYLE)
     if short_csv is not None:
         (stage / "short_candidates.csv").write_bytes(short_csv)
     for relative, source in sorted(detail_sources.items()):
@@ -623,22 +598,17 @@ def export_reading_reports(snapshot_root: Path, *, include_history: bool = False
 
             def export(token: str, archive: ResearchArchive) -> dict:
                 previous = load_history(prior_session(token))
-                window = []
-                item = archive
-                for _ in range(20):
-                    if item.day in summaries:
-                        window.extend(summaries[item.day][:20-len(window)])
-                        break
-                    source = root / item.day / "production" / "action_list.md"
-                    window.append(screen(item.day, item.decisions, item.daily,
-                                         displayed_symbols(source.read_text(encoding="utf-8"))))
-                    older = load_history(prior_session(item.day))
-                    if not comparable_archives(item, older):
-                        break
-                    item = older
-                summaries[token] = window
+
+                def lookup(session_date):
+                    if session_date not in summaries:
+                        item = archive if session_date == token else load_history(session_date)
+                        summaries[session_date] = trend_review.summarize(
+                            item, root / session_date / "production") if item else None
+                    return summaries[session_date]
+
+                dates, sessions = trend_review.period(token, lookup)
                 return _export_day(root / token / "production", archive, previous,
-                                   stage / "history", penalties, window)
+                                   stage / "history", penalties, dates, sessions)
 
             if include_history:
                 for folder in sorted(root.iterdir()):

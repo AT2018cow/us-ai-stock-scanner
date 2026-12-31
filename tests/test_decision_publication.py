@@ -420,24 +420,28 @@ class PublicationTests(unittest.TestCase):
             controls = report.select('button[type="button"][data-jump][hidden]')
             self.assertTrue(controls)
             self.assertTrue(all(control["data-jump"] in ids for control in controls))
-            if page != "weekly.html":
-                self.assertEqual(report.html["lang"], "en")
-                self.assertNotRegex(str(report), r"Ready age|Previous action:|State change:|[一-龥]")
+            self.assertEqual(report.html["lang"], "en")
+            self.assertNotRegex(str(report), r"Ready age|Previous action:|State change:|[一-龥]")
             if page == "daily.html":
                 self.assertEqual(report.h1.get_text(), "Daily Snapshot")
                 self.assertIn("target.tagName === 'A'", report.script.string)
                 self.assertIn("rest.querySelector('[data-shape]:not([hidden])')", report.script.string)
                 self.assertEqual(report.select_one("#card-1 summary b").text, "AAA")
                 self.assertIn("Downside Research", report.get_text())
-            if page in {"daily.html", "weekly.html"}:
                 self.assertEqual(report.find("h2").parent.get("id"), "momentum-watch")
                 self.assertIsNotNone(report.select_one("#momentum-watch ~ h2"))
                 self.assertEqual(controls[0]["data-jump"], "momentum-watch")
                 quick = report.select_one('button[data-jump^="card-"]').parent
                 self.assertEqual(quick.button["data-jump"], "momentum-watch")
+            if page == "weekly.html":
+                self.assertEqual(report.h1.text, "Trend Review")
+                self.assertTrue(report.select_one("#period-5[checked]"))
+                self.assertIn("20 sessions", report.select_one(".range-20").text)
+                self.assertEqual(report.select_one("#weekly .weekly-stock summary b").text, "AAA")
+            if page in {"daily.html", "weekly.html"}:
                 inline = report.select_one("details.inline-report")
                 self.assertEqual(inline.summary.get_text(), "Full Report · AAA")
-                self.assertIn("Company Report" if page == "daily.html" else "Detailed Report", inline.h1.get_text())
+                self.assertIn("Company Report", inline.h1.get_text())
                 self.assertIsNotNone(inline.select_one("table"))
                 self.assertFalse(inline.has_attr("open"))
         self.assertIn("review.html?day=2026-11-20", home)

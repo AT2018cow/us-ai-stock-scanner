@@ -2,11 +2,11 @@
 
 基于 Alpaca 行情/交易元数据与 SEC EDGAR 基本面数据，构建低频、可解释的美国上市公司人工选股研究工具。
 
-**v2.3.1 将强势股观察移至正式名单之前。** 正式 SIP 日报和周报默认显示前 15 只强势股，可展开查看其余公司。周报还可复核持续遗漏及行业分布。正式门槛与每日任务不变。[升级说明](docs/releases/v2.3.1.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
+**正式 SIP 阅读报告**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20 日，展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
 
 **日常使用从报告首页开始。** 打开 `outputs/reports/index.html` 查看最近发布的正式收盘日期、上期以来的变化、专题及下行研究状态。选“跟踪与个人复核”延续已有判断，或选“发现新机会”查看同等名额下的新晋公司。输入任意股票代码可查询榜外原因和当期证据。[使用手册](docs/swing_trading_user_guide.md) · [阅读目录说明](outputs/reports/README.md)
 
-**v1.3.0 增加中短线复核工具。** 正式名单可以检查时效和完整性，日报、周报和详报补充 `Ready` 年龄及复核条件。可按需开启自选股跟踪、收盘形态、开盘卡和中线视图，并记录人工复核及纸面路径。[使用手册与报告字段](docs/swing_trading_user_guide.md)
+**v1.3.0 增加中短线复核工具。** 正式名单可以检查时效和完整性，Markdown 日报、周报和详报补充 `Ready` 年龄及复核条件。可按需开启自选股跟踪、收盘形态、开盘卡和中线视图，并记录人工复核及纸面路径。[使用手册与报告字段](docs/swing_trading_user_guide.md)
 
 > **当前运行状态（2026-10-15 MVP v2 已默认启用）：**
 > - **生产配置默认输出 MVP v2**：生产入口为 `configs/config.production.json`（有效参数等同防守档 `config.risk_off.json`，档案身份为 `production`）；它与 `configs/config.risk_on.json`、`configs/config.strict_candidate.json` 均已默认设置 `"decision_policy_version": "v2", "report_layout_version": "v2"`。日常生成报告使用 `python scripts/run_daily_cron.py`。需要单独运行扫描阶段或覆盖策略版本时，见 §3.4 和 §7。详见下文 **「3.4.2 MVP v2 选股策略详解与使用方式」** 及内部交接台账 [docs/mvp_v2_completion_and_handoff_20261015.md](docs/mvp_v2_completion_and_handoff_20261015.md)。
@@ -187,7 +187,7 @@ outputs/decisions/
 - snapshot `decision_date` 绑定到实际市场 session（优先 QQQ market-as-of），不是扫描机器的 UTC 日历日期；
 - `action_list.md` 是 Daily Action List，优先显示当前 `PRIORITY_REVIEW` 和状态变化；
 - `weekly_review.md` 是较完整但仍 capped 的 Weekly Review List；
-- 新生成的 v2 日报和周报在页首说明并行清单和 Action List 的关系。大盘门槛触发时明确标记三张清单暂停；
+- 新生成的 v2 Markdown 日报和周报在页首说明并行清单和 Action List 的关系。大盘门槛触发时明确标记三张清单暂停；
 - `detailed/*.md` 只解释同一个 `StockDecision`，不重新计算状态；
 - 默认 attention cap 为 15，可用 `--decision-attention-cap` 调整；
 - `--max-symbols` 的试运行会写到 `outputs/decision_samples/`，避免污染正式 prospective archive；
@@ -200,7 +200,7 @@ legacy CSV可能已经写出，不能仅凭CSV存在认定正式名单发布成�
 检查不会被自动覆盖；同日独立验证请使用新的`--decision-output-root`。
 
 **复核条件与信号年龄。** 新正式快照在 `decisions.jsonl` 中冻结 `review_conditions`
-和 `ready_age`。日报和周报显示关键门检，详报列出观察值、阈值、余量、数据时点和原因。
+和 `ready_age`。Markdown 日报和周报显示关键门检，详报列出观察值、阈值、余量、数据时点和原因。
 例如 v2 的 B 级股票需要 Quality 分数至少 0.68、置信度至少 0.80，且已确认
 `ENTRY_READY`、Entry 分数至少 0.80，才符合 `PRIORITY_REVIEW`。`[LIST Nd]` 仍表示
 连续在日报上。Ready 年龄从收盘确认日计第 1 个交易日。前一交易日有同一证券、同 feed、同策略版本的
@@ -215,7 +215,7 @@ symbol,cik,added_at_utc,reason
 AAPL,0000320193,2026-11-23T15:00:00Z,跟踪自由现金流和入场结构
 ```
 
-日报和周报的 **Followed Stocks** 按 `symbol + cik` 匹配原决策。匹配成功时即使退榜也有详报链接，
+Markdown 日报和周报的 **Followed Stocks** 按 `symbol + cik` 匹配原决策。匹配成功时即使退榜也有详报链接，
 并提示排名截断、S2 宽限、趋势损坏或评级下降。被排除时保留排除原因，缺数时标明缺少扫描记录。
 发现同 CIK 的其他 ticker 只做提示。自选股不改变候选池、原排名或 Top-15。清单计算采用生成时已加入的
 记录，输入哈希、前一有效交易日的跟踪依据和结果随快照归档。同日复用继续读已归档的结果。自选 CSV 无法读取或内容无效时，正式榜单照常发布，自选板块及 manifest 保留错误原因。填写 `reason` 时请考虑它会出现在报告里。
@@ -346,7 +346,7 @@ MVP v2 围绕 **“Company Quality v2 × Entry Quality v2 → Action & Priority 
 - **池归属显示**：`- **Company**: ...` 行在有来源元数据时追加 `· **Pool**: \`ai_core\` (XLK, IGV)`。
 - **`ENTRY_READY` 的过热备注**：买点门检查全部通过但存在中期过热时，`Entry Gate Check` 行显示为 `All 7 readiness gates passed (Warning: Extended SMA200 1.47x · 60d Ret +51.4%)`，各门限本身保持 `PASS` 不翻转。
 - **Growth Compounder Leaders — Bull Offense Track（牛市进攻龙头栏）**：`action_list_v2.md` / `weekly_review_v2.md` 在 `Secondary Radar` 之前新增专区，列出 Top-15 防守短名单之外的真成长现金牛（Quality A/B 且 score ≥ 0.68、无 `nonoperating_gain_inflation`、`revenue_yoy ≥ 15%`、`ocf_to_net_income ≥ 0.80`、`entry.state ∈ {ENTRY_READY, WATCH_PULLBACK}` 且 `1.00 ≤ price_to_sma200 ≤ 1.60`、`relative_strength_60d_qqq ≥ 0`），至多 10 只，按 `quality.score + 0.5·clip(rev_yoy,0,1) + 0.5·clip(rs60,0,1) − 0.06·财报窗口` 排序；每行附 `[Full Report →]` 链接（详报文件随栏位自动生成），无合格标的时打印占位说明。该栏为纯呈现层增量，不改变任何生产排序与 Action State。
-- **阅读顺序**：新版日报和周报先显示主名单及状态变化。进攻龙头、Secondary Radar、专题筛选和下行研究在 `Additional Research` 下按需展开。已有快照按生成时的渲染版本读取。
+- **阅读顺序**：新版Markdown 日报和周报先显示主名单及状态变化。进攻龙头、Secondary Radar、专题筛选和下行研究在 `Additional Research` 下按需展开。已有快照按生成时的渲染版本读取。
 
 #### （6）Short Research v1（生产做空研究）
 
@@ -354,7 +354,7 @@ MVP v2 围绕 **“Company Quality v2 × Entry Quality v2 → Action & Priority 
 - **兼容条件**：显式启用时必须同时满足 `official_market_mode="sip_eod"`、`report_layout_version="v2"`、`use_adjusted_quality_metrics=true`，且不得使用 `--max-symbols` 截断同行池；行情预筛门槛不得严于 §3.1 的 `price>=5` / `dollar_volume>=2M`。不匹配时短名单记为 `unavailable` 并记录理由码。
 - **入口**：沿用现有 `python run_scan.py --config ...` 与 cron，不新增扫描命令或参数。短名单在旧三张清单和 Research Pool 分流之前，从同一次收盘 SIP 扫描的完整预筛截面独立计算；多头 Top-15、Action 状态、旧三张清单和 Research Pool 的成员与排序不受影响。
 - **规则**：SIC 同行相对强弱（至少 4 家其他公司）→ 同行 P/E 分位/溢价（至少 5 家含目标）→ S0（弱于同行且低于 SMA50、20 日跌幅未超过 20%）→ S1（营收不增且 OCF 同比 <= -10%）→ S2（P/E 分位 >= 0.80 且溢价 >= 25%）。最多展示 5 只 `CONFIRMED`；`WATCH`、`NO_SIGNAL`、`INSUFFICIENT_DATA` 给计数和理由。金融/保险/多数 REIT（SIC 6000–6999）排除。
-- **输出**：同一快照原子发布 `short_research.json`（权威记录）和 `short_candidates.csv`。日报和周报在 **Downside Research（下行研究）** 折叠标题上显示候选数、`No candidates` 或 `Data unavailable`。展开后会说明下行研究独立于专题筛选，多头 Action List 单独选股和排序，并提供信号、借券证据和 CSV 入口。
+- **输出**：同一快照原子发布 `short_research.json`（权威记录）和 `short_candidates.csv`。Markdown 日报和周报在 **Downside Research（下行研究）** 折叠标题上显示候选数、`No candidates` 或 `Data unavailable`。展开后会说明下行研究独立于专题筛选，多头 Action List 单独选股和排序，并提供信号、借券证据和 CSV 入口。
 - **生效会话**：已有的同日快照固定了生成时的开关。正式目录从下一次新会话生成短名单。同日试跑可使用独立的 `--decision-output-root`。
 - **状态**：`disabled`（开关关闭，无短名单文件）、`ready`（1–5 只）、`no_candidates`（筛选完成但无 S2）、`unavailable`（输入、范围、计算或短名单报告生成失败）。`unavailable` 保留原因码和仅含表头的 CSV，多头报告继续发布。
 - **借券**：默认 `UNKNOWN`；仅当来源、环境和观察时间可核对，且观察发生在信号日纽约收盘后、报告生成前、距生成不超过 24 小时时展示券商借券状态。历史回放全部 `UNKNOWN`；不新增券商请求，数量与费率留空。
