@@ -23,6 +23,7 @@ from markdown_it import MarkdownIt
 from ..decision.model import ActionState, stock_decisions_from_jsonl
 from ..decision.research_workflow import ResearchArchive, build_research_day, prior_session
 from .publication import read_latest_publication, validate_publication_reports
+from .reading_lists import take_reports
 from .review_brief import judgment
 from . import daily_snapshot, trend_review
 
@@ -87,11 +88,51 @@ _JUMPS = """
             }
         });
     }
+    const links = [...report.querySelectorAll('button[data-from]')];
+    function describeLinks() {
+        for (const link of links) {
+            const target = document.getElementById(link.dataset.jump);
+            if (!link.dataset.title) link.dataset.title = link.textContent;
+            link.textContent = target.hidden ? 'Clear filters & view · ' + link.dataset.title : link.dataset.title;
+        }
+    }
+    if (filters && links.length) filters.addEventListener('change', describeLinks);
+    let back;
+    function remember(link, target) {
+        if (back) back.remove();
+        const position = report.scrollTop;
+        const opened = new Set(report.querySelectorAll('details[open]'));
+        const grade = filters?.querySelector('input');
+        const shape = filters?.querySelector('select');
+        const savedGrade = grade?.checked, savedShape = shape?.value;
+        if (target.hidden && filters) {
+            grade.checked = false;
+            shape.value = '';
+            filters.dispatchEvent(new Event('change'));
+        }
+        back = document.createElement('button');
+        back.type = 'button';
+        back.className = 'return-link';
+        back.textContent = '← Back to ' + link.dataset.from;
+        back.onclick = () => {
+            back.remove();
+            if (filters) {
+                grade.checked = savedGrade;
+                shape.value = savedShape;
+                filters.dispatchEvent(new Event('change'));
+            }
+            report.querySelectorAll('details').forEach(fold => fold.open = opened.has(fold));
+            link.focus({preventScroll: true});
+            report.scrollTop = position;
+        };
+        target.querySelector('.expand').prepend(back);
+    }
     report.addEventListener('click', event => {
         const button = event.target.closest('button[data-jump]');
         if (!button) return;
         const target = document.getElementById(button.dataset.jump);
         if (!target) return;
+        if (button.dataset.from) remember(button, target);
         for (let fold = target.closest('details'); fold; fold = fold.parentElement.closest('details')) {
             fold.open = true;
         }
@@ -200,7 +241,8 @@ def _body(markdown: str, *, id_prefix: str = "", load_detail: Callable[[str], st
             disclosure = document.new_tag("details", attrs={"class": "inline-report"})
             summary = document.new_tag("summary", string=f"Full Report · {Path(relative).stem}")
             disclosure.append(summary)
-            detail = _body(source, id_prefix=f"full-{detail_count}-")
+            prefix = Path(relative).stem if company_view else detail_count
+            detail = _body(source, id_prefix=f"full-{prefix}-")
             if company_view:
                 detail = BeautifulSoup(company_view(Path(relative).stem, detail), "html.parser")
             disclosure.extend(list(detail.contents))
@@ -274,11 +316,13 @@ def _export_day(snapshot: Path, current: ResearchArchive, previous: ResearchArch
         return daily_snapshot.company(by_symbol[symbol], archive)
 
     original = _body(daily, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
+    weekly_doc = _body(weekly, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
+    reports = take_reports(original, weekly_doc)
     save(stage / "daily.html", "Daily Snapshot",
-         daily_snapshot.snapshot(current, sessions[0].view, original, research["records"]), english=True)
+         daily_snapshot.snapshot(current, sessions[0].view, original, research["records"],
+                                 reports, sessions[0].downside), english=True)
 
-    original = _body(weekly, load_detail=load_detail, short_csv=csv_text, company_view=company_view)
-    save(stage / "weekly.html", "Trend Review", trend_review.render(current, dates, sessions, original),
+    save(stage / "weekly.html", "Trend Review", trend_review.render(current, dates, sessions, weekly_doc, reports),
          english=True, extra_style=trend_review.STYLE)
     if short_csv is not None:
         (stage / "short_candidates.csv").write_bytes(short_csv)

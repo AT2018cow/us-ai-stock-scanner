@@ -2,7 +2,7 @@
 
 用日报决定先研究谁，用详报核对证据，在「我的研究」记录判断与下次复核条件。需要继续跟踪盘中价格或开展可追溯的纸面比较时，再使用相应工具。
 
-## v2.5.1 阅读速查
+## v2.6.0 阅读速查
 
 | | 每日点报告 Daily Snapshot | 区间线报告 Trend Review |
 |---|---|---|
@@ -12,7 +12,7 @@
 | 正式名单 | Action List 展示每日名单 | Official weekly review 展示本期周度名单，变化统计使用每日名单 |
 | 更新频率 | 每次正式收盘报告导出时 | 与日报同步，无需单独设置周末任务 |
 
-**升级已有安装**。更新源码后，在项目根目录执行 `.venv/bin/python -m pip install -e .`。继续使用原生产配置和每日调度。**旧 HTML 必须重新导出才能使用多层折叠布局。** 已下载或分享的旧文件需用新导出的副本替换。立即刷新最近一期用 `.venv/bin/python scripts/export_reading_reports.py`，要更新所有可用历史页面则追加 `--include-history`。两者都从已有决策归档生成，无需重新扫描或下载行情。
+**升级已有安装**。更新源码后，在项目根目录执行 `.venv/bin/python -m pip install -e .`。继续使用原生产配置和每日调度。**旧 HTML 必须重新导出才能使用统一卡片和跨栏导航。** 已下载或分享的旧文件需用新导出的副本替换。立即刷新最近一期用 `.venv/bin/python scripts/export_reading_reports.py`，要更新所有可用历史页面则追加 `--include-history`。两者都从已有决策归档生成，无需重新扫描或下载行情。
 
 ## 每天从同一个首页看报告
 
@@ -28,10 +28,20 @@
 
 打开 **阅读日报**。英文日报只展示当期判断。页首为正式 SIP 交易日、决策池规模、市场环境和正式名单数量。页首下方直接显示各栏目标题，默认收起。点击标题展开或收起，可同时打开多个栏目。收起父栏目后再展开，已打开的个股仍保持展开。
 
-- **Momentum Watch** 展示强势股。手机端首行是排名、代码、评级与 20 日涨幅，次行是形态和估值分（Val）。点行查看收盘价、均线位置、60 日收益、相对 QQQ 强度、正式判断和未通过的检查。仅供研究，不代表就绪。
+- **Momentum Watch** 展示强势股。手机端首行是排名、代码、评级与 20 日涨幅，次行是估值分（Val）、入场分（Entry）和入场状态。形态和交叉标签紧随其后。点行查看收盘价、均线位置、60 日收益、相对 QQQ 强度、正式判断和未通过的检查。仅供研究，不代表就绪。
 - **Action List** 沿用正式顺序。展开后各行动分组默认打开，点分组标题可单独收起。点股票行查看判断，再展开 Full Report 查看详报。Entry 数字为入场分，字母为公司质量等级。**Grace retention** 表示稳定规则暂时保留该股票，须核对当前状态。展开可看支持理由、风险、财务质量、价格结构和下次复核条件。分数沿用原量纲，不是上涨概率。N/A 表示缺少相应证据。
+- **Off-List Priority** 收录已达到 Priority Review 条件但不在当日日榜的全部股票，包括同时进入 Growth Leaders 的股票。按全池优先级排列，超过 15 只可展开余项。只有确认归档上限和回放结果时才显示容量已满。Selection reason unavailable 表示未能核实原因。
+- **Research Watch** 包含归档中的 Growth Leaders、Secondary Watch 和 Topic Screens。Growth 综合质量、营收增长和相对强度，Secondary 保留原 B 级就绪组。各栏可重叠，交集提示只相对点名的栏目，例如 outside Momentum Watch 仍可能属于榜外优先复核。
 - **Company Report** 是独立个股页，也是日报中 **Full Report** 的内容。展开 **Scorecard, checks & original evidence** 核对完整评分、门槛表和原始来源。
 - **Downside Research** 为独立下行研究。留意无候选与数据不可用的区别。其余专题和 **Coverage & methodology** 可按需展开。
+
+**读懂同一只股票的不同位次。** 栏内编号（List rank）按各自名单排列，筛选不重排。Overall rank 是全池优先级。比如 LSCC 可以同时排在 Momentum 第 5、Growth 第 2、全池第 41。Why here 给出该栏依据，Formal action 才是正式判断。Entry ready 仍可能因质量条件未满足而停留在 Hold / Monitor。正式周榜有独立的名次，不沿用日榜的榜外原因。
+
+**查清未获优先复核的原因。** 展开股票卡片，查看 **Why not Priority Review**。摘要最多显示三项，点 **Additional checks (N)** 查看其余 N 项。每项列出观测值和 required 门槛。例如防守市场下，RS60 vs QQQ 为 3.02%，低于要求的 5%。Unknown 表示证据不足，无法确认是否达标，N/A 表示相应数值不可用。已经获得优先复核但未进日榜的股票，请看 **Why outside Action List**。
+
+**读旧报告时辨认未核实的分组。** 看到 **Membership unverified** 时，可展开保留的原文和可用详报，但无法确认该组的完整成员。不能把它当成零命中。**Archived order** 则表示成员及顺序可以核对，但当前排序公式未获确认。
+
+**跨栏看证据。** 同一份 HTML 内每只股票最多挂载一份完整详报，可复用同一正式快照内日报或周报已引用的证据。点 View in 跳到主位置。目标被筛选隐藏时可选 Clear filters & view，再用 Back to 返回原处并恢复筛选。禁用脚本时依照 Evidence 给出的栏目、代码和位次展开，超过 15 位先点 Show remaining。Full report unavailable 表示只有当期摘要可供核对。旧 HTML 不会自行改变，运行 `.venv/bin/python scripts/export_reading_reports.py --include-history` 可更新可用的历史页面。
 
 日报与独立详报不再展示前次状态、排名变化、在榜或 Ready 天数。20 日涨幅、财务同比等仍是当前判断依据。原 Markdown 和个人复核页保留各自历史信息，周报集中呈现跨日变化。升级后可直接运行 `.venv/bin/python scripts/export_reading_reports.py` 更新最近一期，无需重新扫描。
 
@@ -59,7 +69,7 @@
 
 打开「阅读周报」或独立的 `weekly.html`。默认 **5 sessions**，可切换 **20 / 60 / 120 sessions**。四个区间都以报告日为末日，按交易日历回溯。切换无需联网或 JavaScript。日报、周报仍由同一条每日任务生成，不需要额外安排周末任务。
 
-**手机阅读**。在周报顶部点 **5D、20D、60D 或 120D** 切换交易日窗口。先看日期和覆盖数，再向下滚动。点折叠栏标题展开或收起。在区间内容下方展开 Official weekly review 查看独立的正式周度名单，切换区间不改变其成员。若仍看到旧版顶部跳转按钮，请确认已升级到 v2.5.1 并重新导出这期 HTML。
+**手机阅读**。在周报顶部点 **5D、20D、60D 或 120D** 切换交易日窗口。先看日期和覆盖数，再向下滚动。点折叠栏标题展开或收起。在区间内容下方展开 Official weekly review 查看独立的正式周度名单，切换区间不改变其成员。若仍看到旧版顶部跳转按钮，请确认已升级到 v2.6.0 并重新导出这期 HTML。
 
 #### 60 / 120 日 · 哪些股票反复走强
 

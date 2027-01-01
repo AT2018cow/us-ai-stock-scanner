@@ -178,3 +178,135 @@ class SnapshotReadingTests(unittest.TestCase):
         current.manifest.pop("in_list_streaks")
         records[0]["reason"] = "grace"
         self.assertIn("Grace retention", render())
+
+
+class ReadingListTests(unittest.TestCase):
+    def render_day(self, decisions, markup="", weekly="", cap=None):
+        from ai_value_scanner.reporting.reader import _body
+        from ai_value_scanner.reporting.daily_snapshot import snapshot
+        from ai_value_scanner.reporting.reading_lists import take_reports
+        from ai_value_scanner.decision.research_workflow import build_research_day
+        from test_research_workflow import archive
+
+        current = archive(DAY, decisions, [])
+        current.manifest["input_provenance"]["decision_attention_cap"] = cap
+        records = build_research_day(current, None)["records"]
+        for record in records:
+            record["reason"] = "outside_capacity"
+        daily, week = [_body(text, load_detail=lambda path: "# Shared evidence") for text in (markup, weekly)]
+        return snapshot(current, screen(DAY, decisions, []), daily, records, take_reports(daily, week))
+
+    def test_archived_order_controls_membership_and_primary_report(self):
+        markup = """## Growth Compounder Leaders (2)
+
+- **Offense #1 B** [Full Report](detailed/B.md)
+- **Offense #2 A** [Full Report](detailed/A.md)
+
+## Secondary Radar
+
+<details>
+<summary>Secondary Watch (1 names)</summary>
+
+- **#21 B** [Full Report](detailed/B.md)
+
+</details>
+"""
+        with self.assertLogs("ai_value_scanner.reporting.reading_lists", "WARNING"):
+            doc = self.render_day([mover("A"), mover("B"), mover("C")], markup,
+                                  "[Full Report](detailed/C.md)")
+        self.assertEqual([b.text for b in doc.select("#growth .row b")], ["B", "A"])
+        self.assertIn("Archived order", doc.select_one("#growth").text)
+        self.assertEqual(len(doc.select("#momentum-watch .inline-report")), 3)
+        self.assertFalse(doc.select("#research .inline-report"))
+        self.assertEqual(doc.select_one("#growth-1 [data-from]")["data-jump"], "watch-2")
+        self.assertEqual(doc.select_one("#secondary-1 [data-from]")["data-jump"], "watch-2")
+        self.assertNotIn("Growth", doc.select_one("#watch-3 summary").text)
+
+    def test_unverified_membership_and_supplement_only_evidence_survive(self):
+        markup = """## Growth Compounder Leaders (2)
+
+- **Offense #1 UNKNOWN** [Full Report](detailed/A.md)
+
+## Topic Screens
+
+- [Full Report](detailed/A.md)
+"""
+        doc = self.render_day([mover("A", return_20d=0, price_to_sma50=1)], markup)
+        self.assertIn("Membership unverified", doc.text)
+        self.assertFalse(doc.select("#growth"))
+        self.assertEqual(len(doc.select("#research .inline-report")), 1)
+
+    def test_full_outside_list_requires_real_capacity_evidence(self):
+        names = [replace(mover(f"X{i:02}"), action_state=PR) for i in range(18)]
+        for cap in (None, 0, True, 15):
+            doc = self.render_day(names, cap=cap)
+            self.assertEqual(len(doc.select("#off-list .listing")), 18)
+            self.assertEqual(doc.select_one("#outside-rest #outside-18 b").text, "X17")
+            self.assertEqual("Shortlist capacity reached" in doc.text, cap == 15)
+            self.assertNotIn("Why not Priority Review", doc.text)
+
+    def test_weekly_context_ignores_daily_retention_and_memberships(self):
+        from ai_value_scanner.reporting.daily_snapshot import card, WEEK
+        html = card(mover("X"), WEEK, {WEEK: 5}, {}, record={"reason": "grace"})
+        self.assertIn("Official weekly selection", html)
+        self.assertNotRegex(html, "Grace|Off-List|Why outside|Why not Priority")
+
+    def test_independent_memberships_require_screen_and_issuer_evidence(self):
+        from ai_value_scanner.reporting.daily_snapshot import research_tags
+
+        d = replace(mover("X"), source_lists=("momentum",))
+        self.assertEqual(research_tags(d, False, {"X": "0000000002"}), [])
+        self.assertEqual(research_tags(d, True, {"X": "0000000001"}),
+                         ["Topic Screens", "Downside Research"])
+
+    def test_exclusion_preserves_defensive_and_overflow_evidence(self):
+        from ai_value_scanner.reporting.daily_snapshot import why_outside
+
+        record = {
+            "actionBlockers": [{"label": "Entry", "observed": "WATCH_PULLBACK", "target": "ENTRY_READY"},
+                               {"label": "B Entry score", "observed": .75, "target": ">= 0.80"}],
+            "marketLegs": [
+                {"metric": "relative_strength_60d_qqq", "observed": .0301743, "target": ">= 5%", "status": "BLOCK"},
+                {"metric": "return_20d", "observed": .188584, "target": ">= 0%", "status": "PASS"},
+            ],
+            "blockers": [{"key": "ret20_band", "label": "20d Momentum", "observed": .188584,
+                          "target": "-3% to +12%", "status": "BLOCK"}],
+        }
+        doc = BeautifulSoup(why_outside(mover("FFIV"), record, False), "html.parser")
+        self.assertIn("RS60 vs QQQ 3.02% (required >= 5%)", doc.p.text)
+        self.assertNotIn("20D return", doc.text)
+        self.assertIn("20d Momentum 18.86% (required -3% to +12%)", doc.details.text)
+        record["marketLegs"][0].update(observed=None, status="UNKNOWN")
+        self.assertIn("Unknown N/A", why_outside(mover("FFIV"), record, False))
+
+    def test_unrecognized_secondary_keeps_original_and_unique_evidence(self):
+        markup = """<details>
+<summary>Secondary Radar (2)</summary>
+
+<details>
+<summary>Cap-Omitted Priority Review (Quality A + READY beyond Top-15: 1 names)</summary>
+
+- **#1 X** [Full Report](detailed/X.md)
+
+</details>
+
+<details>
+<summary>Alternate group</summary>
+
+- **#2 Y** [Full Report](detailed/Y.md)
+
+</details>
+</details>
+"""
+        names = [replace(mover("X"), action_state=PR), mover("Y", return_20d=0, price_to_sma50=1)]
+        for total in (1, 2):
+            doc = self.render_day(names, markup.replace("Radar (2)", f"Radar ({total})"))
+            self.assertIsNone(doc.select_one("#secondary"))
+            self.assertIn("Membership unverified", doc.text)
+            self.assertIn("Alternate group", doc.text)
+            self.assertIn("Full Report · Y", doc.select_one("#research").text)
+            self.assertEqual(len(doc.select(".inline-report")), 2)
+        cap_only = markup.split("<details>\n<summary>Alternate")[0] + "</details>"
+        doc = self.render_day(names, cap_only.replace("Radar (2)", "Radar (1)"))
+        self.assertIn("0 stocks", doc.select_one("#secondary summary").text)
+        self.assertIn("Membership unverified", self.render_day(names, cap_only).text)
