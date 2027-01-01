@@ -431,7 +431,7 @@ class PublicationTests(unittest.TestCase):
                 self.assertNotIn("Quick Jump", report.get_text())
                 self.assertFalse(report.select("header button, button[data-jump^='card-']"))
                 panels = report.select(".report-content > details.report-panel")
-                self.assertEqual([node["id"] for node in panels[:3]], ["momentum-watch", "actions", "downside"])
+                self.assertEqual([node["id"] for node in panels[:3]], ["momentum-watch", "actions", "off-list"])
                 self.assertTrue(all(not node.has_attr("open") and node.summary.h2 for node in panels))
                 self.assertIn("Not an entry signal", panels[0].summary.text)
                 self.assertIsNotNone(report.select_one("#actions > .action-group[open] > #card-1 .inline-report"))

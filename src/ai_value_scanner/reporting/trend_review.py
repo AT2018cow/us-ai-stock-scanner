@@ -8,8 +8,9 @@ from ..decision.momentum_watch import Screen, industries, persistent, screen
 from ..decision.research_workflow import ResearchArchive, comparable_archives, prior_session
 from ..decision.review import issuer_cik
 from .company_timeline import Observation, companies, observe
-from .daily_snapshot import evidence, jump, label, market_label, panel_start, score
+from .daily_snapshot import WEEK, card, jump, label, market_label, panel_start, score
 from .momentum_watch import WATCH_CARD_COUNT, displayed_symbols, table
+from .reading_lists import restore_extra_reports, take_reports
 from .short_research import load_short_snapshot
 
 
@@ -456,7 +457,7 @@ def window(dates, days):
     return "".join(parts)
 
 
-def render(current, dates, days, original):
+def render(current, dates, days, original, reports=None):
     parts = ['<header id="top" tabindex="-1"><h1>Trend Review</h1></header>',
              '<div class="periods">']
     for n in WINDOWS:
@@ -468,20 +469,19 @@ def render(current, dates, days, original):
     parts.append('</div>')
     symbols = current.manifest["weekly_symbols"]
     by_symbol = {d.symbol: d for d in current.decisions}
-    reports = {node.summary.get_text().removeprefix("Full Report · "): node
-               for node in original.select("details.inline-report")}
-    parts.append(panel_start("Official weekly review", len(symbols), key="weekly") +
+    if reports is None:
+        reports = take_reports(original)
+    parts.append(panel_start(WEEK, f"{len(symbols)} stocks", key="weekly") +
                  '<p>Separate weekly selection. Period changes above use the daily list.</p>')
     for i, s in enumerate(symbols, 1):
-        d = by_symbol[s]
-        parts.append(f'<details class="weekly-stock"><summary>{i:02} · <b>{escape(s)}</b> · '
-                     f'{d.quality.grade.value} · {label(d.action_state.value)}</summary>'
-                     f'{evidence(d)}{reports.get(s, "")}</details>')
+        parts.append(card(by_symbol[s], WEEK, {WEEK: i}, reports))
     if not symbols:
         parts.append("<p>No stocks on this week's official list.</p>")
     parts.append("</details>")
+    placed = set(symbols)
     for node in original.find_all("details", recursive=False):
         if node.summary and node.summary.get_text(strip=True).startswith(("Downside Research", "Short Research")):
+            restore_extra_reports([node], reports, placed)
             parts.append(str(node))
     parts.append(jump("top", "Back to top"))
     return "".join(parts)

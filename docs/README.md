@@ -6,6 +6,8 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [统一股票卡片与名单关系 · Goal 实施与验收方案](agent_specs/unified_stock_cards_and_list_roles_20270101.md) — 已完成独立审查及两项问题修复。榜外优先复核、跨栏往返、同日详报复用与日周榜解释，含四期历史验收样本。
+- [v2.6.0 发布说明](releases/v2.6.0.md) — 统一股票卡片、榜外优先复核及旧 HTML 更新方式。
 - [v2.5.1 发布说明](releases/v2.5.1.md) — 日报和周报多层折叠、旧 HTML 重新导出步骤。
 - [v2.5.0 发布说明](releases/v2.5.0.md) — 60/120 日趋势、个股时间线、历史覆盖与升级步骤。
 - [Trend Review 长周期分析 · 两个 Goal 实施与验收方案](agent_specs/trend_review_long_windows_20261231.md) — 60/120 日观察、行业与遗漏分析、个股评分变化与关键事件。

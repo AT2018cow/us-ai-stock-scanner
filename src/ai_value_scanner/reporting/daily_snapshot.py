@@ -4,7 +4,10 @@ from itertools import groupby
 
 from bs4 import BeautifulSoup
 
+from ..decision.attention import decision_metric_value
+from ..decision.review import issuer_cik
 from .momentum_watch import WATCH_CARD_COUNT
+from .reading_lists import daily_lists, restore_extra_reports, take_reports
 
 SHAPES = {"BREAKOUT": "Breakout", "RECOVERY": "Recovery", "LEADER": "Sustained leader"}
 STATES = {"HOLD_MONITOR": "Hold / Monitor", "ENTRY_READY": "Entry ready"}
@@ -109,40 +112,164 @@ def panel_start(title, count=None, *, key="", note="", level=2):
             f'<h{level}>{escape(title)}{badge}{caption}</h{level}></summary>')
 
 
-def momentum(screen, decisions):
+WATCH = "Momentum Watch"
+ACTION = "Action List"
+OUTSIDE = "Off-List Priority"
+GROWTH = "Growth Leaders"
+SECONDARY = "Secondary Watch"
+WEEK = "Official weekly review"
+PREFIX = {WATCH: "watch", ACTION: "card", OUTSIDE: "outside", GROWTH: "growth",
+          SECONDARY: "secondary", WEEK: "week"}
+
+
+def positions(lists):
+    result = {}
+    for name, members in lists.items():
+        for i, symbol in enumerate(members, 1):
+            result.setdefault(symbol, {})[name] = i
+    return result
+
+
+def exclusion_check(gate):
+    metric = gate.get("metric")
+    label_text = {
+        "relative_strength_60d_qqq": "Defensive confirmation · RS60 vs QQQ",
+        "return_20d": "Defensive confirmation · 20D return",
+    }.get(metric, gate.get("label") or metric or "Check")
+    value = gate.get("observed")
+    if value is None:
+        observed = "N/A"
+    elif isinstance(value, (int, float)) and not isinstance(value, bool):
+        if metric in {"relative_strength_60d_qqq", "return_20d"} or gate.get("key") in {
+            "ret20_band", "ret60_trend", "rs60_qqq", "drawdown_cap", "volatility_cap",
+        }:
+            observed = f"{value:.2%}"
+        elif gate.get("key") in {"sma50_band", "sma200_trend", "ma_alignment"}:
+            observed = f"{value:.4f}×"
+        else:
+            observed = f"{value:.3f}"
+    else:
+        observed = readable(str(value))
+    target = gate.get("target")
+    required = readable(str(target)) if target is not None else "N/A"
+    status = " · Unknown" if gate.get("status") == "UNKNOWN" else ""
+    return f"{escape(label_text)}{status} {observed} (required {required})"
+
+
+def why_outside(d, record, trusted_cap):
+    if d.action_state.value == "PRIORITY_REVIEW":
+        reason = ("Shortlist capacity reached" if trusted_cap and record.get("reason") == "outside_capacity"
+                  else "Qualified for Priority Review · Selection reason unavailable")
+        return f"<p>Why outside Action List · {reason}</p>"
+    issues = [exclusion_check(g) for g in record.get("actionBlockers", [])]
+    issues.extend(exclusion_check(g) for g in record.get("marketLegs", [])
+                  if g["status"] in {"BLOCK", "UNKNOWN"})
+    issues.extend(exclusion_check(g) for g in record.get("blockers", []))
+    summary = ' · '.join(issues[:3]) or 'Reason unavailable'
+    result = f'<p>Why not Priority Review · {summary}</p>'
+    if issues[3:]:
+        more = ''.join(f'<li>{issue}</li>' for issue in issues[3:])
+        result += (f'<details><summary>Additional checks ({len(issues)-3})</summary>'
+                   f'<ul>{more}</ul></details>')
+    return result
+
+
+def card(d, name, ranks, reports, *, row=None, record=None, trusted_cap=False, verified=(), memberships=()):
+    record = record or {}
+    symbol = escape(d.symbol)
+    i = ranks[name]
+    primary = next(iter(ranks))
+    q = d.quality
+    gate = next((g for g in d.entry.gate_results if g.gate_key == "ret20_band"), None)
+    value = gate.raw_observed if gate and gate.raw_observed is not None else getattr(gate, "observed", None)
+    change = f"{value:+.1%}" if isinstance(value, (float, int)) else "N/A"
+    tags = [f"{other} #{rank}" for other, rank in ranks.items() if other != name]
+    attrs = ""
+    why = []
+    if row:
+        tags.insert(0, SHAPES[row.shape])
+        attrs = f' data-shape="{row.shape}" data-grade="{row.grade}"'
+        close = f"${row.close:,.2f}" if row.close is not None else "N/A"
+        why.append(f"20D {change} · RS60 vs QQQ {row.rs*100:+.1f} pp · Close {close} · "
+                   f"SMA50 {row.sma:.3f}× · 60D {row.r60:+.1%}")
+    elif name == ACTION:
+        why.append({"grace": "Grace retention", "retained_priority": "Retained priority",
+                    "new_priority_slot": "New priority"}.get(record.get("reason"), "Official daily selection"))
+        if record.get("reason") == "grace":
+            tags.insert(0, "Grace retention")
+    elif name == OUTSIDE:
+        why.append("Priority Review outside the daily shortlist")
+    elif name == SECONDARY:
+        why.append("Archived B-grade, Entry ready group" if name in verified else "Archived selection")
+    elif name == WEEK:
+        why.append("Official weekly selection")
+    elif name == GROWTH and name not in verified:
+        why.append("Archived selection")
+    if GROWTH in ranks and GROWTH in verified:
+        rev = decision_metric_value(d, "revenue_yoy")
+        facts = (f"Revenue growth {rev:+.1%} · " if rev is not None else "") + f"Quality {score(q.score)}"
+        why.append(f"<p>Also in Growth #{ranks[GROWTH]} · {facts}</p>" if name != GROWTH else facts)
+    tags.extend(memberships)
+    if any(item.code == "pre_earnings_window_risk" for item in q.risks):
+        tags.append("Earnings risk")
+    if q.grade.value == "UNRATED":
+        tags.append("Quality unavailable")
+    if d.entry.market_asof != d.decision_date:
+        tags.append("Check market date")
+    if name != WEEK and OUTSIDE not in ranks and ACTION not in ranks:
+        why.append("<p>Outside daily list</p>")
+    if name not in (ACTION, WEEK):
+        why.append(why_outside(d, record, trusted_cap))
+    if primary == name:
+        body = evidence(d) + str(reports.get(d.symbol, '<p>Full report unavailable</p>'))
+    else:
+        place = f"{primary} · #{ranks[primary]}"
+        target = f"{PREFIX[primary]}-{ranks[primary]}"
+        body = (f'<p>Evidence · {escape(d.symbol)} · {place}</p>'
+                f'<button type="button" hidden data-jump="{target}" data-from="{name}">View in {place}</button>')
+    cls = "listing weekly-stock" if name == WEEK else "listing"
+    badge = f'<small>{" · ".join(tags)}</small>' if tags else ""
+    return (f'<details class="{cls}" id="{PREFIX[name]}-{i}" tabindex="-1"{attrs}>'
+            f'<summary class="row"><span aria-label="List rank {i}">{i:02}</span><b>{symbol}</b><span>{q.grade.value}</span>'
+            f'<span>Val {score(q.component_scores.get("valuation_context"))}</span>'
+            f'<span>Entry {score(d.entry.score)}</span><strong>20D {change}</strong>'
+            f'<span>{label(d.entry.state.value)}</span>{badge}</summary>'
+            f'<div class="expand"><p>Formal action · {label(d.action_state.value)} · Overall rank #{d.priority}</p>'
+            f'<div>{"Why on list" if name in (ACTION, WEEK) else "Why here"} · {"".join(why)}</div>'
+            f'{body}</div></details>')
+
+
+def cards(name, symbols, render_card):
+    parts = []
+    for i, symbol in enumerate(symbols):
+        if i == WATCH_CARD_COUNT:
+            parts.append(f'<details id="{PREFIX[name]}-rest"><summary>Show remaining '
+                         f'{len(symbols)-i}</summary>')
+        parts.append(render_card(name, symbol))
+    if len(symbols) > WATCH_CARD_COUNT:
+        parts.append('</details>')
+    return ''.join(parts)
+
+
+def momentum(screen, decisions, render_card=None):
     count = len(screen.watch)
-    parts = [panel_start("Momentum Watch", count, key="momentum-watch",
+    parts = [panel_start(WATCH, f"{count} stocks", key="momentum-watch",
                          note="For research only. Not an entry signal.")]
     if screen.gaps:
         parts.append(f'<p class="alert">{screen.gaps} A/B excluded · incomplete data</p>')
     if not count:
         return "".join(parts) + '<p>No matches with sufficient evidence.</p></details>'
-    parts.append('<div id="watch-controls" hidden><label><input type="checkbox"> A only</label>'
+    parts.append('<p class="note">20D return, then strength vs QQQ and quality</p>'
+                 '<div id="watch-controls" hidden><label><input type="checkbox"> A only</label>'
                  '<select aria-label="Momentum pattern"><option value="">All patterns</option>' +
                  ''.join(f'<option value="{k}">{v}</option>' for k, v in SHAPES.items()) +
-                 '</select><output></output></div>'
-                 '<div class="row legend"><span>#</span><span>Symbol</span><span>Grade</span>'
-                 '<span>Pattern</span><span>Valuation</span><span>20D</span></div>')
-    for i, symbol in enumerate(screen.watch, 1):
-        r = screen.rows[symbol]
-        if i == WATCH_CARD_COUNT + 1:
-            parts.append(f'<details id="watch-rest"><summary>Show remaining {count - WATCH_CARD_COUNT}</summary>')
-        shape = SHAPES[r.shape]
-        if r.entry == "TREND_DAMAGED":
-            shape += " · Trend damaged"
-        close = f"${r.close:,.2f}" if r.close is not None else "N/A"
-        parts.append(
-            f'<details class="listing" data-shape="{r.shape}" data-grade="{r.grade}">'
-            f'<summary class="row"><span>{i:02}</span><b>{escape(symbol)}</b><span>{r.grade}</span>'
-            f'<span>{shape}</span><span><i>Val </i>{score(r.valuation)}</span>'
-            f'<strong><i>20D </i>{r.r20:+.1%}</strong></summary>'
-            f'<div class="expand">Close {close} · Quality {score(r.quality)} · SMA50 {r.sma:.3f}×'
-            f'<p>60D {r.r60:+.1%} · vs QQQ {r.rs*100:+.1f} pp</p>'
-            f'<p>Entry · {label(r.entry)} &nbsp; Action · {label(r.action)}</p>'
-            f'{checks(decisions[symbol])}</div></details>')
-    if count > WATCH_CARD_COUNT:
-        parts.append('</details>')
-    return ''.join(parts) + '</details>'
+                 '</select><output></output></div>')
+    if render_card is None:
+        ranks = positions({WATCH: screen.watch})
+
+        def render_card(name, symbol):
+            return card(decisions[symbol], name, ranks[symbol], {}, row=screen.rows[symbol])
+    return ''.join(parts) + cards(WATCH, screen.watch, render_card) + '</details>'
 
 
 def market_label(records, decisions):
@@ -157,77 +284,87 @@ def market_label(records, decisions):
     return "Unknown"
 
 
-def snapshot(current, screen, original, records):
+def research_tags(d, topics, downside):
+    tags = []
+    if topics and set(d.source_lists).intersection(("low_value", "industry_trend", "momentum")):
+        tags.append("Topic Screens")
+    cik = issuer_cik(d.provenance.get("cik"))
+    if cik and downside and downside.get(d.symbol) == cik:
+        tags.append("Downside Research")
+    return tags
+
+
+def snapshot(current, screen, original, records, reports=None, short_members=None):
+    if reports is None:
+        reports = take_reports(original)
     decisions = {d.symbol: d for d in current.decisions}
-    selected = [decisions[s] for s in current.daily]
+    lists, verified, extras, status, downside = daily_lists(current, screen, original, decisions)
+    topics = any(fold.summary.get_text(strip=True).startswith("Topic Screens· Completed")
+                 for fold in extras)
+    ranks = positions(lists)
+    restore_extra_reports([*extras, *downside], reports, set(ranks))
+    by_symbol = {r["symbol"]: r for r in records}
+    cap = current.manifest.get("input_provenance", {}).get("decision_attention_cap")
+    trusted = type(cap) is int and cap >= max(1, len(current.daily), len(current.manifest["weekly_symbols"]))
+
+    def render_card(name, symbol):
+        return card(decisions[symbol], name, ranks[symbol], reports, record=by_symbol[symbol],
+                    memberships=research_tags(decisions[symbol], topics, short_members),
+                    trusted_cap=trusted, verified=verified, row=screen.rows[symbol] if name == WATCH else None)
+
     market = market_label(records, current.decisions)
     parts = [f'<header id="top" tabindex="-1"><h1>Daily Snapshot</h1>'
-             f'<p>{len(decisions):,} stocks · {market} market · {len(selected)} on list</p></header>']
+             f'<p>{len(decisions):,} stocks · {market} market · {len(current.daily)} on list</p>'
+             '<p>Action List is the official shortlist. Research views can overlap.</p></header>']
     if current.manifest.get("input_provenance", {}).get("stale_market_data_fallback_used"):
         parts.append('<p class="alert">Stale market data fallback used. Check dates before review.</p>')
-    parts.append(momentum(screen, decisions))
-    parts.append(panel_start("Action List", len(selected), key="actions"))
-    if not selected:
+    parts.append(momentum(screen, decisions, render_card))
+    parts.append(panel_start(ACTION, f"{len(current.daily)} stocks", key="actions",
+                             note="Official shortlist order with retention rules"))
+    if not current.daily:
         parts.append("<p>No stocks on the formal list.</p>")
-    reports = {node.summary.get_text().removeprefix("Full Report · "): node
-               for node in original.select("details.inline-report")}
-    reasons = {r["symbol"]: r["reason"] for r in records}
-    for state, group in groupby(enumerate(selected, 1), key=lambda pair: pair[1].action_state.value):
+    for state, group in groupby(current.daily, key=lambda s: decisions[s].action_state.value):
         group = list(group)
         parts.append(f'<details class="action-group" open><summary>{label(state)} · {len(group)}</summary>')
-        for i, d in group:
-            grace = reasons.get(d.symbol) == "grace"
-            status = label(d.entry.state.value) + (" · Grace retention" if grace else "")
-            parts.append(f'<details class="listing" id="card-{i}" tabindex="-1">'
-                         f'<summary class="row formal"><span>{i:02}</span><b>{escape(d.symbol)}</b>'
-                         f'<span>{d.quality.grade.value}</span><span>{status}</span>'
-                         f'<strong>Entry {score(d.entry.score)}</strong></summary>'
-                         f'<div class="expand"><b>{escape(d.company_name or d.symbol)}</b>'
-                         f'{evidence(d)}{reports.get(d.symbol, "")}</div></details>')
+        parts.extend(render_card(ACTION, s) for s in group)
         parts.append("</details>")
     parts.append("</details>")
-    status = ""
-    extras = []
-    downside = []
-    for fold in original.find_all("details", recursive=False):
-        title = fold.summary.get_text(strip=True) if fold.summary else ""
-        if title.startswith(("Downside Research", "Short Research")):
-            status = title.partition("·")[2].strip()
-            downside.extend(str(node) for node in fold.contents if node is not fold.summary)
-        elif fold.get("class") == ["inline-csv"]:
-            downside.append(str(fold))
-        elif title.startswith(("Topic Screens", "Growth Leaders", "Secondary Radar")):
-            extras.append(str(fold))
-    # Earlier SIP layouts used headings with adjacent lists rather than folds.
-    for heading in original.find_all("h2", recursive=False):
-        title = heading.get_text(strip=True)
-        if not title.startswith(("Growth Compounder Leaders", "Secondary Radar",
-                                 "Short Research", "Downside Research", "Topic Screens")):
+    parts.append(panel_start(OUTSIDE, f"{len(lists[OUTSIDE])} stocks", key="off-list",
+                             note="Priority Review outside the daily shortlist · Overall priority order"))
+    parts.append(cards(OUTSIDE, lists[OUTSIDE], render_card) + "</details>")
+    research = []
+    for name, order in [(GROWTH, "Quality, revenue growth and strength vs QQQ"),
+                        (SECONDARY, "Overall priority within the archived B-ready group")]:
+        if name not in lists:
             continue
-        nodes = []
-        for sibling in heading.find_next_siblings():
-            if sibling.name == "h2":
+        members = lists[name]
+        group = panel_start(name, f"{len(members)} stocks", key=PREFIX[name], level=3,
+                            note=order if name in verified else "Archived order")
+        for other in (WATCH, OUTSIDE):
+            count = len(set(members).intersection(lists[other]))
+            if count:
+                group += f'<p>{count} also in {other} · {len(members)-count} outside {other}</p>'
                 break
-            if sibling.name == "p" and sibling.find("a", id=True):
-                break
-            nodes.append(str(sibling))
-        if title.startswith(("Short Research", "Downside Research")):
-            downside.extend(nodes)
-        else:
-            extras.append(f"<details><summary>{escape(title)}</summary>{''.join(nodes)}</details>")
-    if not downside and (attachment := original.select_one("details.inline-csv")):
-        downside.append(str(attachment))
+        research.append(group + cards(name, members, render_card) + '</details>')
+    research.extend(map(str, extras))
+    count = f"{len(research)} screens" if research else "Unavailable"
+    parts.extend([panel_start("Research Watch", count, key="research"),
+                  *(research or ['<p>Unavailable</p>']), "</details>"])
     parts.append(panel_start("Downside Research", key="downside",
                              note=status or ("No archived screen" if not downside else "")))
-    parts.extend(downside or ["<p>No archived downside screen available.</p>"])
+    parts.extend(map(str, downside) if downside else ["<p>No archived downside screen available.</p>"])
     parts.append("</details>")
-    if extras:
-        parts.extend([panel_start("Additional Research", len(extras)), *extras, "</details>"])
     parts.append(panel_start("Coverage & methodology") +
-                 '<p>Momentum Watch ranks eligible A/B names outside the daily list and priority review '
-                 'by 20-day return, 60-day strength vs QQQ, quality and symbol. '
-                 'N/A indicates unavailable evidence. Scores are on a 0–1 scale.</p>'
-                 f'<p>{len(screen.capacity)} priority names outside the daily list.</p>')
+                 '<p>List rank is local to each list. Overall rank is the archived pool priority. '
+                 'Off-List Priority includes all qualifying stocks outside the daily list, including '
+                 'names absent from the original report. Counts overlap across research views.</p>'
+                 '<p>Momentum Watch excludes daily members and Priority Review. Sort by 20D return, '
+                 '60D strength vs QQQ and quality descending, then symbol ascending. '
+                 'N/A indicates unavailable evidence. Scores are on a 0–1 scale.</p>')
+    if GROWTH in verified:
+        parts.append('<p>Growth order · Quality + 0.5 × clip(Revenue YoY, 0, 1) + '
+                     '0.5 × clip(RS60 vs QQQ, 0, 1) − earnings penalty (0.06 in the pre-earnings window). '
+                     'Compare at six decimals, then quality and entry scores descending, then symbol ascending.</p>')
     header = original.select_one("h1 + ul")
     for li in header.find_all("li", recursive=False) if header else ():
         if li.get_text(strip=True).startswith(("Pool & Concentration", "Quality-Integrity", "Market data")):
@@ -266,32 +403,32 @@ details.report-panel>summary :is(h2,h3){font-size:1.04rem;color:var(--text);marg
 .action-group{background:var(--page);padding:.45rem;border:none}
 .action-group>summary{color:var(--link);font-weight:600;padding:.25rem}
 details.listing{margin:0;border:none;border-top:1px solid var(--border);border-radius:0;padding:0;background:none}
-.row{display:grid;grid-template-columns:2rem 1fr 1fr 2fr 1fr 1fr 1rem;align-items:center;
-gap:.45rem;font-size:.93rem;padding:.8rem .25rem}
-.row.formal{grid-template-columns:2rem 1fr 1fr 3fr 1.4fr 1rem}
+.row{display:grid;grid-template-columns:2rem 1fr 2rem 1fr 1.2fr 1.4fr 2fr 1rem;align-items:center;
+gap:.24rem .5rem;font-size:.91rem;padding:.8rem .25rem;list-style:none}
 .row::-webkit-details-marker{display:none}
-.row::after{content:"+";text-align:center;color:var(--link)}
+.row::after{content:"+";grid-column:-2;grid-row:1;text-align:center;color:var(--link)}
 [open]>.row::after{content:"−"}
-.row i,.legend::after{display:none}
-.row:not(.legend) span:nth-child(3){color:var(--link);background:var(--callout);font-weight:600;
-font-size:.78rem;justify-self:start;text-align:center;min-width:1.55rem;border-radius:.32rem;padding:.08rem .22rem}
-.row span:nth-child(5),.row strong,.legend span:last-child{text-align:right}
-.row strong{color:var(--accent)}.row.formal strong{color:var(--text)}
-.row.legend{font-size:.78rem;padding-block:.5rem}
+.row span:nth-child(3){color:var(--link);background:var(--callout);font-weight:600;
+font-size:.78rem;text-align:center;border-radius:.32rem;padding:.08rem .22rem}
+.row strong{color:var(--text)}
+.row small{grid-column:2/-1;color:var(--link);margin:0;font-size:.78rem;font-weight:500}
+.return-link{font:inherit;color:var(--link);background:var(--page);border:1px solid var(--border);
+border-radius:.4rem;padding:.4rem;cursor:pointer}
 .listing[open],summary.row:hover{background:var(--panel)}
 .expand,.company{padding:.3rem .8rem 1rem;font-size:.93rem}
 .company{background:var(--page);border-radius:.6rem}
 .company h1{font-size:1.4rem}
 [hidden]{display:none!important}
-@media(max-width:640px){
-.row.legend{display:none}
-.row,.row.formal{grid-template-columns:1.45rem minmax(3.3rem,max-content) 1fr auto 1rem;gap:.12rem .45rem;padding:.53rem 0}
-.row i{display:inline;font-style:normal;font-size:.76rem;color:var(--muted)}
-.row span:first-child{font-size:.75rem}
-.row span:nth-child(4){grid-column:2/4;grid-row:2;font-size:.8rem}
-.row span:nth-child(5){grid-column:4;grid-row:2;font-size:.8rem}
-.row strong{grid-column:4;grid-row:1}.row::after{grid-column:5;grid-row:1/3}
-.row.formal span:nth-child(4){grid-column:2/5}
+@media(max-width:760px){
+.row{grid-template-columns:1.4rem minmax(0,1fr) 1.8rem 2.6rem minmax(0,1.6fr) 1rem;
+gap:.2rem .32rem;font-size:.83rem;padding:.6rem 0}
+.row span:first-child{font-size:.74rem}
+.row span:nth-child(4),.row span:nth-child(5),.row span:nth-child(7){grid-row:2;font-size:.76rem;letter-spacing:-.02em}
+.row span:nth-child(4){grid-column:1/3}
+.row span:nth-child(5){grid-column:3/5}
+.row span:nth-child(7){grid-column:5/7;text-align:right}
+.row strong{grid-column:4/6;grid-row:1;text-align:right}
+.row small{grid-column:1/-1}
 .expand,.company,details.inline-report{padding-inline:.45rem}
 h2{margin-top:1rem}nav{padding-block:.22rem}.alert,.note{margin-block:.26rem}
 }
