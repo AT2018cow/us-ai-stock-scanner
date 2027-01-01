@@ -233,7 +233,7 @@ class TrendTests(unittest.TestCase):
         now = sample(NEXT, formal=True)
         for days in ([now, sample(prior_session(NEXT), cik=2)],
                      [now, None, sample(prior_session(prior_session(NEXT)))]):
-            html = long_summary(days).split("<h3>Company Timeline</h3>")[1]
+            html = long_summary(days).split('<div class="company-history">')[1]
             self.assertIn("Evidence break", html)
             self.assertNotIn("Watch → Daily", html)
             self.assertEqual(html.count("Key events"), 2)
@@ -251,7 +251,7 @@ class TrendTests(unittest.TestCase):
                 days = [sample(date, hot=False) for date in (NEXT, middle, prior_session(middle))]
                 for day, screen_status in zip(days, (end, gap, start)):
                     day.downside = screen_status
-                html = long_summary(days).split("<h3>Company Timeline</h3>")[1]
+                html = long_summary(days).split('<div class="company-history">')[1]
                 self.assertIn(f"{middle}</td><td>Downside N/A", html)
                 self.assertIn(f"{NEXT}</td><td>Downside restored · {status}", html)
                 self.assertNotIn("Entered", html)

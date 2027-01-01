@@ -6,6 +6,7 @@ For the local data and report layout, see the directory guides for [outputs](../
 
 ## 1. Active Product & Architecture Contracts
 
+- [v2.5.1 发布说明](releases/v2.5.1.md) — 日报和周报多层折叠、旧 HTML 重新导出步骤。
 - [v2.5.0 发布说明](releases/v2.5.0.md) — 60/120 日趋势、个股时间线、历史覆盖与升级步骤。
 - [Trend Review 长周期分析 · 两个 Goal 实施与验收方案](agent_specs/trend_review_long_windows_20261231.md) — 60/120 日观察、行业与遗漏分析、个股评分变化与关键事件。
 - [v2.4.0 发布说明](releases/v2.4.0.md) — 英文日报、5/20 日区间周报及历史归档升级。

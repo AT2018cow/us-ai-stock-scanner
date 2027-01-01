@@ -8,7 +8,7 @@ from ..decision.momentum_watch import Screen, industries, persistent, screen
 from ..decision.research_workflow import ResearchArchive, comparable_archives, prior_session
 from ..decision.review import issuer_cik
 from .company_timeline import Observation, companies, observe
-from .daily_snapshot import evidence, jump, label, market_label, score
+from .daily_snapshot import evidence, jump, label, market_label, panel_start, score
 from .momentum_watch import WATCH_CARD_COUNT, displayed_symbols, table
 from .short_research import load_short_snapshot
 
@@ -124,6 +124,10 @@ def transitions(days):
     return changes
 
 
+def panel(title, *content, count=None):
+    return panel_start(title, count, level=3) + "".join(content) + "</details>"
+
+
 def fold(title, headers, rows):
     if not rows:
         return ""
@@ -167,7 +171,7 @@ def history(days, dates):
             rows.append((date, cik, ", ".join(roles) or "—", label(day.actions[symbol]),
                          f"{obs.grade} / {score(obs.valuation)}", f"{obs.r20:+.1%}" if obs.r20 is not None else "—"))
         parts.append(fold(symbol, ["Session", "CIK", "Lists", "Action", "Grade / Val", "20D"], rows))
-    return ('<details><summary>Stock histories · daily observations</summary>'
+    return (panel_start("Stock histories", len(parts), level=3) +
             '<p>Read by CIK. Dashes indicate no recorded value or membership. '
             '20D is trailing momentum, not a period return.</p>' + ''.join(parts) + '</details>')
 
@@ -196,11 +200,12 @@ def sector_review(days, *, strict_sic=False):
             change = len(cohort & memberships[0]) - len(cohort & memberships[-1])
             delta = f"{change:+d} of {len(cohort)}"
         rows.append((code, f"{len(hits)}/{n}", delta, f"{median:+.1%}", ", ".join(hits[:3])))
-    return ('<h3>Industry breadth</h3><p>Top five SIC groups by current watch share. '
+    content = ('<p>Top five SIC groups by current watch share. '
             'One share class per issuer, at least five A/B issuers. Net change uses continuous issuers only.</p>' +
             (table(["SIC", "Watch", "Net / matched", "Median 20D", "Examples"], rows)
              if rows else "<p>No eligible groups.</p>") +
             f'<p class="note">{coverage} · {unknown + excluded} issuers. Missing CIK · {missing} symbols.</p>')
+    return content if strict_sic else panel("Industry breadth", content)
 
 
 def audit(days):
@@ -227,7 +232,7 @@ def audit(days):
     recurring = None
     if connected(days[:5]):
         recurring = persistent([d.view for d in days[:5]], "watch")
-    return ('<h3>Coverage audit</h3><p>A/B names in the top decile of valid 20-day returns. '
+    return panel('Coverage audit', '<p>A/B names in the top decile of valid 20-day returns. '
             'Columns overlap. Top 10 is the historical benchmark, Top 15 the default display. '
             'Missed means absent from the original daily report and the full watch.</p>' +
             fold("Daily coverage", ["Session", "Ref", "Daily", "Extra", "Top 10", "Top 15",
@@ -263,9 +268,10 @@ def issuer_groups(view):
 
 
 def rotation(days):
-    title = "<h3>Industry Rotation</h3>"
+    title = "Industry Rotation"
     if not connected(days):
-        return title + "<p>Period change · Unknown. Current breadth only.</p>" + sector_review(days, strict_sic=True)
+        return panel(title, "<p>Period change · Unknown. Current breadth only.</p>",
+                     sector_review(days, strict_sic=True))
     start, old, bad_start = issuer_groups(days[-1].view)
     end, new, bad_end = issuer_groups(days[0].view)
     groups = defaultdict(set)
@@ -279,7 +285,7 @@ def rotation(days):
             a, b = len(members & old), len(members & new)
             if a != b:
                 changes.append(((b - a) / n, code, f"{a}/{n}", f"{b}/{n}"))
-    parts = [title, "<p>Watch share among A/B issuers matched at both endpoints by CIK and SIC "
+    parts = ["<p>Watch share among A/B issuers matched at both endpoints by CIK and SIC "
              "(minimum five). Not a measure of fund flows or continuous membership.</p>",
              f"<p>Missing or conflicting SIC · {bad_start} at start, {bad_end} at end. "
              f"Matched issuers · {sum(map(len, groups.values()))}.</p>"]
@@ -288,7 +294,7 @@ def rotation(days):
         rows = [(code, a, b, f"{delta*100:+.1f} pp") for delta, code, a, b in changes if sign*delta > 0]
         parts.append(table([label_text + " · SIC", "Start", "End", "Change"], rows[:5])
                      if rows else f"<p>{label_text} · No verified changes</p>")
-    return "".join(parts)
+    return panel(title, *parts)
 
 
 def segments(days, symbol, links):
@@ -351,13 +357,15 @@ def long_summary(days, changes=None):
             dates.append((s, cik, span, *(", ".join(d.date for d in group) or "—"
                                          for group in (hits, off, missed))))
     return "".join([
-        "<h3>Persistent Leaders</h3><p>For research only. Not an entry signal. "
+        panel_start("Persistent Leaders", len(leaders), level=3),
+        "<p>For research only. Not an entry signal. "
         "Latest continuous segment with a full-watch hit per security, including exits. "
         "Watch and Daily counts use observed sessions only.</p>",
         ranked_table(["Stock", "Watch", "Daily", "Observed", "Segment", "CIK"],
                      [row for _, row in sorted(leaders)]),
-        rotation(days),
-        "<h3>Coverage Audit</h3><p>Ref · A/B names in the top decile of valid 20-day returns. "
+        "</details>", rotation(days),
+        panel_start("Coverage Audit", level=3),
+        "<p>Ref · A/B names in the top decile of valid 20-day returns. "
         "Off Daily · reference days outside the daily list. Missed · also absent from original extras "
         "and the full watch. Priority counts off-list priority days. Blockers show frequency, not cause. "
         "Each row covers one continuous segment.</p>",
@@ -365,6 +373,7 @@ def long_summary(days, changes=None):
                      [row for _, row in sorted(audit_rows, key=lambda item: item[0])]),
         fold("Reference dates", ["Stock", "CIK", "Segment", "Ref", "Off Daily", "Missed"], dates),
         fold("Unknown watch or reference observations", ["Session", "Stock", "Reason"], unknown),
+        "</details>",
         companies(days, changes if changes is not None else transitions(days),
                   lambda symbol: segments(days, symbol, links)),
     ])
@@ -407,19 +416,22 @@ def window(dates, days):
             f'<p class="note">{key} · No verified events</p>')
 
     if n > 20:
-        parts.extend([long_summary(days, changes), "<h3>Daily Action List &amp; Downside Research</h3>",
-                      "<p>Verified adjacent sessions only. Roles can overlap. Downside requires two "
-                      "completed screens. N/A indicates no completed screen.</p>",
-                      fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals),
-                      events("Daily list"), events("Action"), events("Across lists"), events("Downside"),
-                      events("Joined watch"), events("Left watch"), events("Unknown"),
-                      jump("top", "Back to top"), "</section>"])
+        parts.extend([long_summary(days, changes),
+                      panel("Daily Action List & Downside Research",
+                            "<p>Verified adjacent sessions only. Roles can overlap. Downside requires two "
+                            "completed screens. N/A indicates no completed screen.</p>",
+                            fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals),
+                            events("Daily list"), events("Action"), events("Across lists"), events("Downside"),
+                            events("Joined watch"), events("Left watch"), events("Unknown")),
+                      "</section>"])
         return "".join(parts)
 
-    parts.append(fold("Session breakdown", ["Session", "Watch", "Daily", "Downside", "Market"], totals))
-    parts.append('<p class="note">Entries and daily list moves count verified events, including repeat visits.</p>')
-    parts.append('<h3>Momentum Watch</h3><p>For research only. Not an entry signal. '
-                 'All matches count, including names below rank 15.</p>')
+    parts.append(panel("Session breakdown",
+                       '<p class="note">Entries and daily list moves count verified events, including repeat visits.</p>',
+                       table(["Session", "Watch", "Daily", "Downside", "Market"], totals), count=len(totals)))
+    parts.append(panel_start("Momentum Watch", len(current.watch), level=3,
+                             note="For research only. Not an entry signal."))
+    parts.append('<p>All matches count, including names below rank 15.</p>')
     sustained = names(always) if complete and (always or not unresolved) else "Unknown"
     parts.append(f'<p>Present every session · {sustained}</p>')
     new = names(emerging) if complete and (emerging or not unresolved) else "Unknown"
@@ -428,16 +440,19 @@ def window(dates, days):
     if unresolved:
         parts.append(f'<p class="alert">Continuity · Unknown · {names(unresolved)}</p>')
 
-    parts.extend([events("Joined watch"), events("Left watch"), "<h3>Daily Action List</h3>",
-                  events("Daily list"), events("Action"), "<h3>Cross-list activity</h3>",
-                  '<p>Roles can overlap. An appearance in another list does not imply a reversal.</p>',
-                  events("Across lists"), events("Unknown"), history(days, dates), sector_review(days)])
+    parts.extend([events("Joined watch"), events("Left watch"), "</details>",
+                  panel("Daily Action List", events("Daily list"), events("Action")),
+                  panel("Cross-list activity",
+                        "<p>Roles can overlap. An appearance in another list does not imply a reversal.</p>",
+                        events("Across lists"), events("Unknown")),
+                  history(days, dates), sector_review(days)])
     short = [(d.date, ", ".join(sorted(d.downside)) or "No candidates") for d in days
              if d and d.downside is not None]
-    parts.extend(['<h3>Downside Research</h3><p>Independent research only. Borrow availability is not verified. '
-                  'N/A indicates no completed screen on file.</p>',
-                  table(["Session", "Selected"], short) if short else "<p>No completed screens.</p>",
-                  events("Downside"), audit(days), jump("top", "Back to top"), "</section>"])
+    parts.extend([panel("Downside Research",
+                        "<p>Independent research only. Borrow availability is not verified. "
+                        "N/A indicates no completed screen on file.</p>",
+                        table(["Session", "Selected"], short) if short else "<p>No completed screens.</p>",
+                        events("Downside")), audit(days), "</section>"])
     return "".join(parts)
 
 
@@ -448,7 +463,6 @@ def render(current, dates, days, original):
         checked = " checked" if n == 5 else ""
         parts.append(f'<input type="radio" id="period-{n}" name="window" aria-label="{n} sessions"{checked}>'
                      f'<label for="period-{n}">{n}<span> sessions</span></label>')
-    parts.append(jump("weekly", "Weekly list"))
     for n in WINDOWS:
         parts.append(window(dates[:n], days[:n]))
     parts.append('</div>')
@@ -456,7 +470,7 @@ def render(current, dates, days, original):
     by_symbol = {d.symbol: d for d in current.decisions}
     reports = {node.summary.get_text().removeprefix("Full Report · "): node
                for node in original.select("details.inline-report")}
-    parts.append(f'<details id="weekly" tabindex="-1"><summary>Official weekly review · {len(symbols)}</summary>'
+    parts.append(panel_start("Official weekly review", len(symbols), key="weekly") +
                  '<p>Separate weekly selection. Period changes above use the daily list.</p>')
     for i, s in enumerate(symbols, 1):
         d = by_symbol[s]
@@ -469,6 +483,7 @@ def render(current, dates, days, original):
     for node in original.find_all("details", recursive=False):
         if node.summary and node.summary.get_text(strip=True).startswith(("Downside Research", "Short Research")):
             parts.append(str(node))
+    parts.append(jump("top", "Back to top"))
     return "".join(parts)
 
 

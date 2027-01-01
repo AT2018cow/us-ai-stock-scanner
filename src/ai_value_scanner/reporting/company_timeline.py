@@ -7,7 +7,7 @@ from itertools import pairwise
 
 from ..decision.research_workflow import filing
 from ..fundamentals.accounting import finite_number
-from .daily_snapshot import label, score
+from .daily_snapshot import label, panel_start, score
 from .momentum_watch import table
 
 
@@ -123,12 +123,13 @@ def companies(days, changes, segments):
     candidates = sorted(set().union(*(set(d.view.watch) | d.view.daily | set(d.downside or {})
                                       for d in days if d)))
     events = list_events(changes)
-    parts = ['<h3>Company Timeline</h3><p>Compare scores and key events within each verified segment. '
+    parts = [panel_start("Company Timeline", level=3, note=f"Fundamental Evolution · {len(candidates)} symbols"),
+             '<div class="company-history">'
+             '<p>Compare scores and key events within each verified segment. '
              'OCF growth appears only for comparable bases. Period return unavailable · '
              'archives lack a verified split history. Trailing returns are rolling measures.</p>']
     if not candidates:
-        return parts[0] + '<p>No recorded members.</p>'
-    parts.append(f'<details class="company-history"><summary>Fundamental Evolution · {len(candidates)} symbols</summary>')
+        parts.append('<p>No recorded members.</p>')
     for symbol in candidates:
         runs = list(segments(symbol))
         parts.append(f'<details><summary>{escape(symbol)}</summary>')
@@ -141,4 +142,4 @@ def companies(days, changes, segments):
             parts.append(comparison(symbol, run))
             parts.append(timeline(symbol, cik, run, events, i > 0))
         parts.append('</details>')
-    return ''.join(parts) + '</details>'
+    return ''.join(parts) + '</div></details>'

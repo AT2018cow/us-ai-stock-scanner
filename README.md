@@ -2,7 +2,7 @@
 
 基于 Alpaca 行情/交易元数据与 SEC EDGAR 基本面数据，构建低频、可解释的美国上市公司人工选股研究工具。
 
-**[v2.5.0 正式 SIP 阅读报告](docs/releases/v2.5.0.md)**。英文 **Daily Snapshot** 先展示强势股，再列正式复核名单与下行研究。**Trend Review** 默认对比最近 5 个交易日，可切换 20、60 或 120 日。长窗口汇总持续强势、行业变化和覆盖遗漏，并可展开 Company Timeline 核对个股评分和关键事件。展开 Weekly list 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
+**[v2.5.1 正式 SIP 阅读报告](docs/releases/v2.5.1.md)**。英文 **Daily Snapshot** 依次提供强势观察、正式名单与下行研究，点栏目、分组和股票即可逐层展开。**Trend Review** 默认对比最近 5 个交易日，可切换 20、60 或 120 日。长窗口汇总持续强势、行业变化和覆盖遗漏，并可展开 Company Timeline 核对个股评分和关键事件。展开 Official weekly review 查看正式周度名单。旧版 HTML 可通过 `.venv/bin/python scripts/export_reading_reports.py --include-history` 从既有归档更新。选股条件和定时任务不变。[报告手册](docs/swing_trading_user_guide.md) · [离线对照](docs/momentum_watch_20261229/goal2/report.md)
 
 **日常使用从报告首页开始。** 打开 `outputs/reports/index.html` 查看最近发布的正式收盘日期、上期以来的变化、专题及下行研究状态。选“跟踪与个人复核”延续已有判断，或选“发现新机会”查看同等名额下的新晋公司。输入任意股票代码可查询榜外原因和当期证据。[使用手册](docs/swing_trading_user_guide.md) · [阅读目录说明](outputs/reports/README.md)
 
@@ -874,14 +874,14 @@ python run_scan.py --help
 python scripts/export_reading_reports.py --include-history
 ```
 
-升级到 v2.5.0 后，旧 HTML 保留原布局，直到下一次导出该期报告。导出仅使用本地正式 SIP 快照，无需行情或 SEC 凭证。省略 `--include-history` 仅更新最新一期阅读页面，仍会读取此前的快照来形成 5、20、60 和 120 个交易日的窗口。历史不足会显示实际覆盖。无需新增周末任务。
+**升级到 v2.5.1 后，旧 HTML 必须重新导出才能使用多层折叠布局。** 已分享的单文件副本也需要替换。导出仅使用本地正式 SIP 快照，无需行情或 SEC 凭证。省略 `--include-history` 仅更新最新一期阅读页面，仍会读取此前的快照来形成 5、20、60 和 120 个交易日的窗口。历史不足会显示实际覆盖。无需新增周末任务。
 
 | 想了解什么 | 在首页选择 | 文件与操作 |
 |---|---|---|
 | 今天先研究谁 | 阅读日报 | `daily.html` → Momentum Watch、Action List、Downside Research |
 | 最近哪些名单发生变化 | 阅读周报 | `weekly.html` → 5 / 20 / 60 / 120 sessions，按每日名单比较 |
-| 个股评分和关键事件 | 阅读周报 | 60D 或 120D → Company Timeline → Fundamental Evolution → 股票代码 |
-| 正式周度名单 | 阅读周报 | Weekly list → Official weekly review，切换窗口不改变名单 |
+| 个股评分和关键事件 | 阅读周报 | 60D 或 120D → Company Timeline → 股票代码 |
+| 正式周度名单 | 阅读周报 | 展开 Official weekly review，切换窗口不改变名单 |
 | 复核一家公司 | 正式名单中的股票 | Full Report 或 `detailed/<SYMBOL>.html` → Scorecard, checks & original evidence |
 
 英文 HTML 是阅读副本。原始 Markdown 和决策记录仍保留在 `outputs/decisions/`。查看榜龄、Ready 天数等历史信息时可查阅原始归档。若阅读页生成失败，批处理以 `reading_report_export_failed` 报错，首页保留上次成功发布的日期。可用该导出命令修复阅读页。个人结论、来源、等待条件和阅读预算保存在浏览器中，“我的研究”可单独备份或恢复。首页的历史报告链接打开已导出的 HTML 阅读副本。[复核方法和证据](docs/review_workflow_acceptance_20261202.md)

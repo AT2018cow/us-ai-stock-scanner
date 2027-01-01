@@ -428,14 +428,22 @@ class PublicationTests(unittest.TestCase):
                 self.assertIn("rest.querySelector('[data-shape]:not([hidden])')", report.script.string)
                 self.assertEqual(report.select_one("#card-1 summary b").text, "AAA")
                 self.assertIn("Downside Research", report.get_text())
-                self.assertEqual(report.find("h2").parent.get("id"), "momentum-watch")
-                self.assertIsNotNone(report.select_one("#momentum-watch ~ h2"))
-                self.assertEqual(controls[0]["data-jump"], "momentum-watch")
-                quick = report.select_one('button[data-jump^="card-"]').parent
-                self.assertEqual(quick.button["data-jump"], "momentum-watch")
+                self.assertNotIn("Quick Jump", report.get_text())
+                self.assertFalse(report.select("header button, button[data-jump^='card-']"))
+                panels = report.select(".report-content > details.report-panel")
+                self.assertEqual([node["id"] for node in panels[:3]], ["momentum-watch", "actions", "downside"])
+                self.assertTrue(all(not node.has_attr("open") and node.summary.h2 for node in panels))
+                self.assertIn("Not an entry signal", panels[0].summary.text)
+                self.assertIsNotNone(report.select_one("#actions > .action-group[open] > #card-1 .inline-report"))
             if page == "weekly.html":
                 self.assertEqual(report.h1.text, "Trend Review")
                 self.assertTrue(report.select_one("#period-5[checked]"))
+                self.assertEqual(len(report.select(".period")), 4)
+                for period in report.select(".period"):
+                    self.assertIsNotNone(period.select_one(".highlights"))
+                    self.assertIsNotNone(period.select_one("details.report-panel:not([open]) > summary > h3"))
+                self.assertIsNotNone(report.select_one(".range-60 details.report-panel > .company-history"))
+                self.assertFalse(report.select(".periods > button[data-jump]"))
                 self.assertIn("20 sessions", report.select_one(".range-20").text)
                 self.assertEqual(report.select_one("#weekly .weekly-stock summary b").text, "AAA")
             if page in {"daily.html", "weekly.html"}:

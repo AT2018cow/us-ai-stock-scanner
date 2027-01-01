@@ -100,14 +100,23 @@ def company(d, archive):
             f'{archive}</details></article>')
 
 
+def panel_start(title, count=None, *, key="", note="", level=2):
+    """A native, independently expandable report section."""
+    ident = f' id="{key}"' if key else ""
+    badge = f" <small>{escape(str(count))}</small>" if count is not None else ""
+    caption = f'<span class="caption">{escape(note)}</span>' if note else ""
+    return (f'<details class="report-panel"{ident}><summary>'
+            f'<h{level}>{escape(title)}{badge}{caption}</h{level}></summary>')
+
+
 def momentum(screen, decisions):
     count = len(screen.watch)
-    parts = [f'<section id="momentum-watch" tabindex="-1"><h2>Momentum Watch <small>{count}</small></h2>',
-             '<p class="note">For research only. Not an entry signal.</p>']
+    parts = [panel_start("Momentum Watch", count, key="momentum-watch",
+                         note="For research only. Not an entry signal.")]
     if screen.gaps:
         parts.append(f'<p class="alert">{screen.gaps} A/B excluded · incomplete data</p>')
     if not count:
-        return "".join(parts) + '<p>No matches with sufficient evidence.</p></section>'
+        return "".join(parts) + '<p>No matches with sufficient evidence.</p></details>'
     parts.append('<div id="watch-controls" hidden><label><input type="checkbox"> A only</label>'
                  '<select aria-label="Momentum pattern"><option value="">All patterns</option>' +
                  ''.join(f'<option value="{k}">{v}</option>' for k, v in SHAPES.items()) +
@@ -133,7 +142,7 @@ def momentum(screen, decisions):
             f'{checks(decisions[symbol])}</div></details>')
     if count > WATCH_CARD_COUNT:
         parts.append('</details>')
-    return ''.join(parts) + '</section>'
+    return ''.join(parts) + '</details>'
 
 
 def market_label(records, decisions):
@@ -152,24 +161,20 @@ def snapshot(current, screen, original, records):
     decisions = {d.symbol: d for d in current.decisions}
     selected = [decisions[s] for s in current.daily]
     market = market_label(records, current.decisions)
-    buttons = jump("momentum-watch", "Momentum") + jump("actions", "Action List") + jump("downside", "Downside")
     parts = [f'<header id="top" tabindex="-1"><h1>Daily Snapshot</h1>'
-             f'<p>{len(decisions):,} stocks · {market} market · {len(selected)} on list</p>'
-             f'<div class="jumps">{buttons}</div></header>']
-    if selected:
-        parts.append('<details class="quick"><summary>Quick Jump</summary>' + jump("momentum-watch", "Momentum Watch") +
-                     "".join(jump(f"card-{i}", d.symbol) for i, d in enumerate(selected, 1)) + '</details>')
+             f'<p>{len(decisions):,} stocks · {market} market · {len(selected)} on list</p></header>']
     if current.manifest.get("input_provenance", {}).get("stale_market_data_fallback_used"):
         parts.append('<p class="alert">Stale market data fallback used. Check dates before review.</p>')
     parts.append(momentum(screen, decisions))
-    parts.append(f'<h2 id="actions" tabindex="-1">Action List <small>{len(selected)}</small></h2>')
+    parts.append(panel_start("Action List", len(selected), key="actions"))
     if not selected:
         parts.append("<p>No stocks on the formal list.</p>")
     reports = {node.summary.get_text().removeprefix("Full Report · "): node
                for node in original.select("details.inline-report")}
     reasons = {r["symbol"]: r["reason"] for r in records}
     for state, group in groupby(enumerate(selected, 1), key=lambda pair: pair[1].action_state.value):
-        parts.append(f'<h3>{label(state)}</h3>')
+        group = list(group)
+        parts.append(f'<details class="action-group" open><summary>{label(state)} · {len(group)}</summary>')
         for i, d in group:
             grace = reasons.get(d.symbol) == "grace"
             status = label(d.entry.state.value) + (" · Grace retention" if grace else "")
@@ -179,12 +184,17 @@ def snapshot(current, screen, original, records):
                          f'<strong>Entry {score(d.entry.score)}</strong></summary>'
                          f'<div class="expand"><b>{escape(d.company_name or d.symbol)}</b>'
                          f'{evidence(d)}{reports.get(d.symbol, "")}</div></details>')
-    parts.append('<h2 id="downside" tabindex="-1">Downside Research</h2>')
+        parts.append("</details>")
+    parts.append("</details>")
+    status = ""
     extras = []
     downside = []
     for fold in original.find_all("details", recursive=False):
         title = fold.summary.get_text(strip=True) if fold.summary else ""
-        if title.startswith(("Downside Research", "Short Research")) or fold.get("class") == ["inline-csv"]:
+        if title.startswith(("Downside Research", "Short Research")):
+            status = title.partition("·")[2].strip()
+            downside.extend(str(node) for node in fold.contents if node is not fold.summary)
+        elif fold.get("class") == ["inline-csv"]:
             downside.append(str(fold))
         elif title.startswith(("Topic Screens", "Growth Leaders", "Secondary Radar")):
             extras.append(str(fold))
@@ -201,15 +211,19 @@ def snapshot(current, screen, original, records):
             if sibling.name == "p" and sibling.find("a", id=True):
                 break
             nodes.append(str(sibling))
-        target = downside if title.startswith(("Short Research", "Downside Research")) else extras
-        target.append(f"<details><summary>{escape(title)}</summary>{''.join(nodes)}</details>")
+        if title.startswith(("Short Research", "Downside Research")):
+            downside.extend(nodes)
+        else:
+            extras.append(f"<details><summary>{escape(title)}</summary>{''.join(nodes)}</details>")
     if not downside and (attachment := original.select_one("details.inline-csv")):
         downside.append(str(attachment))
+    parts.append(panel_start("Downside Research", key="downside",
+                             note=status or ("No archived screen" if not downside else "")))
     parts.extend(downside or ["<p>No archived downside screen available.</p>"])
+    parts.append("</details>")
     if extras:
-        parts.append("<h2>Additional Research</h2>")
-        parts.extend(extras)
-    parts.append('<details><summary>Coverage &amp; methodology</summary>'
+        parts.extend([panel_start("Additional Research", len(extras)), *extras, "</details>"])
+    parts.append(panel_start("Coverage & methodology") +
                  '<p>Momentum Watch ranks eligible A/B names outside the daily list and priority review '
                  'by 20-day return, 60-day strength vs QQQ, quality and symbol. '
                  'N/A indicates unavailable evidence. Scores are on a 0–1 scale.</p>'
@@ -224,7 +238,7 @@ def snapshot(current, screen, original, records):
 
 STYLE = """
 .report-content{max-width:60rem;line-height:1.5;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.report-content nav,.note,.row span,.quick,header p{color:var(--muted)}
+.report-content nav,.note,.row span,header p{color:var(--muted)}
 html{--muted:#a6b9c2;--warn:#f6c977}
 html[data-theme=light]{--muted:#435662;--warn:#844600}
 nav{font-size:.78rem;letter-spacing:.09em;text-transform:uppercase;border:none}
@@ -233,15 +247,24 @@ h2{font-size:1.26rem;letter-spacing:-.02em;margin:1.4rem 0 .4rem}
 h2 small{color:var(--accent);margin-left:.25rem;font-size:.85em}
 h3,h4{font-size:.92rem;margin:1.25rem 0 .3rem;color:var(--link)}
 p,ul{margin:.35rem 0 .75rem}ul{padding-left:1.3rem}
-header p,.note,.alert,.quick,#watch-controls{font-size:.86rem}
+header p,.note,.alert,#watch-controls{font-size:.86rem}
 .alert,.issues b{color:var(--warn)}
-.jumps,#watch-controls:not([hidden]){display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
-.jumps button[data-jump]{flex:auto;text-align:center;font-size:.86rem;padding:.45rem .25rem}
+#watch-controls:not([hidden]){display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
 select{font:inherit;background:var(--panel);color:var(--text);padding:.35rem;border:1px solid var(--border);border-radius:.35rem}
 input{accent-color:var(--accent)}#watch-controls{margin:.6rem 0}
 details{border-radius:.5rem}
-details.quick:not(:has(button:not([hidden]))){display:none}
-details.quick{border:none;padding:0;background:none;margin:.34rem 0}
+details.report-panel{padding:0 .8rem;margin:.55rem 0}
+.report-content:has(> #actions):not(:has(> details[open]))>button[data-jump="top"]{display:none}
+.report-panel>summary{display:flex;align-items:center;justify-content:space-between;gap:.6rem;padding:.8rem 0}
+.report-panel>summary::-webkit-details-marker{display:none}
+.report-panel>summary::after{content:"+";color:var(--link);font-size:1.15rem}
+.report-panel[open]>summary::after{content:"−"}
+.report-panel>summary:is(:hover,:focus-visible) h2,.report-panel>summary:is(:hover,:focus-visible) h3{color:var(--link)}
+details.report-panel>summary :is(h2,h3){font-size:1.04rem;color:var(--text);margin:0;border:none;padding:0}
+.report-panel small{color:var(--accent);margin-left:.28rem}
+.report-panel .caption{display:block;font-size:.78rem;font-weight:400;color:var(--muted);letter-spacing:normal}
+.action-group{background:var(--page);padding:.45rem;border:none}
+.action-group>summary{color:var(--link);font-weight:600;padding:.25rem}
 details.listing{margin:0;border:none;border-top:1px solid var(--border);border-radius:0;padding:0;background:none}
 .row{display:grid;grid-template-columns:2rem 1fr 1fr 2fr 1fr 1fr 1rem;align-items:center;
 gap:.45rem;font-size:.93rem;padding:.8rem .25rem}
