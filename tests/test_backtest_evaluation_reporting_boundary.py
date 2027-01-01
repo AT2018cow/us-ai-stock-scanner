@@ -3,8 +3,10 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -121,8 +123,12 @@ class TestBacktestEvaluationBoundary(unittest.TestCase):
         self.assertAlmostEqual(float(summary.iloc[0]["avg_return"]), 0.1, places=12)
         self.assertAlmostEqual(float(summary.iloc[0]["avg_excess_vs_QQQ"]), 0.05, places=12)
 
-        segments = summarize_backtest_by_segment(events, benchmarks)
-        self.assertEqual(segments.iloc[0]["segment"], "2026YTD")
+        with patch("ai_value_scanner.evaluation.backtest.datetime") as clock:
+            for year, expected in ((2026, "2026YTD"), (2027, "2026")):
+                with self.subTest(report_year=year):
+                    clock.now.return_value = datetime(year, 1, 7, tzinfo=timezone.utc)
+                    segments = summarize_backtest_by_segment(events, benchmarks)
+                    self.assertEqual(segments.iloc[0]["segment"], expected)
 
     def test_signal_diagnostics_contract(self) -> None:
         signals = pd.DataFrame(
